@@ -1061,11 +1061,11 @@ function useCalcResult(field) {
                 </div>
               </div>
               {/* Option label and crew note */}
-              <input placeholder="Option label (e.g. Spray roofline instead of exterior wall)"
-                value={opt.label||""} onChange={e=>updateOpt("label",e.target.value)}
+              <AutoGrowText placeholder="Option label (e.g. Spray roofline instead of exterior wall)"
+                value={opt.label||""} onChange={v=>updateOpt("label",v)}
                 style={{...XS,width:"100%",fontSize:11,marginBottom:4,fontWeight:600}}/>
-              <input placeholder="📝 Crew note (optional — e.g. use 2lb foam, access from attic)"
-                value={opt.note||""} onChange={e=>updateOpt("note",e.target.value)}
+              <AutoGrowText placeholder="📝 Crew note (optional — e.g. use 2lb foam, access from attic)"
+                value={opt.note||""} onChange={v=>updateOpt("note",v)}
                 style={{...XS,width:"100%",fontSize:11,marginBottom:4,color:"#64748b"}}/>
               {!isOptCombo?(
                 <div style={{display:"flex",gap:4,marginBottom:4}}>
@@ -1285,12 +1285,30 @@ function useCalcResult(field) {
             fields (e.g. "access from attic only", "customer wants extra
             care around recessed lights"). */}
         <div style={{marginTop:4}}>
-          <input placeholder="📝 Note for this area (optional) — shows on panel, print & email"
-            value={area.note||""} onChange={e=>onChange("note",e.target.value)}
+          <AutoGrowText placeholder="📝 Note for this area (optional) — shows on panel, print & email"
+            value={area.note||""} onChange={v=>onChange("note",v)}
             style={{...I,width:"100%",fontSize:11,color:"#92400e",background:"#fffbeb",borderColor:"#fde68a"}} />
         </div>
       </div>
     </div>
+  );
+}
+
+// A text box that grows to a new line when the text reaches the edge, so a long
+// note can always be read and edited to the last word (also on the phone).
+// Enter just closes the keyboard - notes stay one paragraph.
+function AutoGrowText({ value, onChange, placeholder, style }) {
+  const ref = useRef(null);
+  const fit = () => { const el = ref.current; if(!el) return; el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; };
+  useEffect(fit, [value]);
+  useEffect(()=>{ window.addEventListener("resize", fit); return ()=>window.removeEventListener("resize", fit); },[]);
+  return (
+    <textarea ref={ref} rows={1} value={value} placeholder={placeholder}
+      onChange={e=>onChange(e.target.value)}
+      onFocus={fit}
+      onKeyDown={e=>{ if(e.key==="Enter"){ e.preventDefault(); e.target.blur(); } }}
+      style={{ ...style, height:"auto", minHeight:30, resize:"none", overflow:"hidden", lineHeight:1.35,
+               padding:"6px 8px", boxSizing:"border-box", fontFamily:"inherit", display:"block" }} />
   );
 }
 
@@ -3255,7 +3273,7 @@ export default function ProjectEstimate() {
               {["Yes","No"].map(v=>(<button key={v} onClick={()=>setCrewNotes(p=>({...p,parking:v}))} style={{...Btn,height:30,fontSize:12,padding:"0 10px",background:crewNotes.parking===v?C.ink:C.white,color:crewNotes.parking===v?"#fff":C.muted,borderColor:crewNotes.parking===v?C.ink:C.border}}>{v}</button>))}
               <input placeholder="Units" value={crewNotes.units} onChange={e=>setCrewNotes(p=>({...p,units:e.target.value}))} style={{...I,flex:1,height:30,fontSize:12}} />
             </div>
-            <input placeholder="Other info for crew…" value={crewNotes.extra_notes} onChange={e=>setCrewNotes(p=>({...p,extra_notes:e.target.value}))} style={{...I,width:"100%",height:30,fontSize:12}} />
+            <AutoGrowText placeholder="Other info for crew…" value={crewNotes.extra_notes||""} onChange={v=>setCrewNotes(p=>({...p,extra_notes:v}))} style={{...I,width:"100%",fontSize:12}} />
           </div>
 
           <div style={{display:"flex",flexWrap:"wrap",gap:4,marginBottom:5}} className={currentAreas.some(a=>!isAreaComplete(a))?"area-focus-bg":""}>
