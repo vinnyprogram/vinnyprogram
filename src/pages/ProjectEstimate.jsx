@@ -1070,7 +1070,7 @@ function useCalcResult(field) {
               {!isOptCombo?(
                 <div style={{display:"flex",gap:4,marginBottom:4}}>
                   <OtherSelect style={{...XS,flex:3}} value={opt.material||""} placeholder="Material"
-                    options={matOptNames} extra={[{value:"__combo__",label:"⚡ Combo"}]}
+                    options={(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=>m.name)} extra={[{value:"__combo__",label:"⚡ Combo"}]}
                     onSaveNew={registerMaterial}
                     onChange={v=>{
                       if(v==="__combo__"){
@@ -1104,7 +1104,7 @@ function useCalcResult(field) {
                     <div key={li} style={{marginBottom:6,paddingBottom:6,borderBottom:li<optLines.length-1?"1px dashed #fde68a":"none"}}>
                       <div style={{display:"flex",gap:4,marginBottom:3,alignItems:"center"}}>
                         <OtherSelect style={{...XS,flex:1}} value={ol.material||""} placeholder={`Material ${li+1}`}
-                          options={matOptNames} onSaveNew={registerMaterial} onChange={v=>updateOptLine(li,"material",v)} />
+                          options={(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=>m.name)} onSaveNew={registerMaterial} onChange={v=>updateOptLine(li,"material",v)} />
                         {optLines.length>2&&<button onClick={()=>{const lines=optLines.filter((_,j)=>j!==li);const opts=[...areaOptions];opts[oi]={...opts[oi],mat_lines:lines};onChange("options",opts);}} style={{border:"none",background:"none",color:C.faint,cursor:"pointer",fontSize:13,padding:0}}>✕</button>}
                       </div>
                       <div style={{display:"flex",gap:4}}>
