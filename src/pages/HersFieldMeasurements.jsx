@@ -1324,6 +1324,25 @@ export default function HersFieldMeasurements() {
 
   const [invoice, setInvoice]   = useState(null);
   const [customer, setCustomer] = useState(null);
+  // Edit the client's own info (name, phone, email, company) right from the job
+  const [editingCust, setEditingCust] = useState(false);
+  const [custForm, setCustForm] = useState({name:"",phone:"",email:"",company_name:""});
+  const [custSaving, setCustSaving] = useState(false);
+  function openEditCust(){
+    setCustForm({name:customer?.name||"",phone:customer?.phone||"",email:customer?.email||"",company_name:customer?.company_name||""});
+    setEditingCust(true);
+  }
+  async function saveEditCust(){
+    if(!custForm.name.trim()){ alert("Name is required."); return; }
+    if(!customer?.id){ alert("This job has no client record to edit."); return; }
+    setCustSaving(true);
+    const payload = {name:custForm.name.trim(),phone:custForm.phone.trim(),email:custForm.email.trim(),company_name:custForm.company_name.trim()};
+    const { error } = await supabase.from("customers").update(payload).eq("id",customer.id);
+    setCustSaving(false);
+    if(error){ alert("Could not save client changes: "+(error.message||JSON.stringify(error))); return; }
+    setCustomer(prev=>({...prev,...payload}));
+    setEditingCust(false);
+  }
 
   // CFA/Volume floors (width × length × height)
   const [cfaFloors, setCfaFloors] = useState([]);
@@ -1397,7 +1416,7 @@ export default function HersFieldMeasurements() {
     setInvoice(context);
 
     if(context.customer_id){
-      const { data:cust } = await supabase.from("customers").select("id,name,phone,company_name").eq("id",context.customer_id).maybeSingle();
+      const { data:cust } = await supabase.from("customers").select("id,name,phone,email,company_name").eq("id",context.customer_id).maybeSingle();
       if(cust) setCustomer(cust);
     }
 
@@ -2371,10 +2390,37 @@ export default function HersFieldMeasurements() {
 
         {/* reference — always visible */}
         <div style={{...CARD,background:"#f8fafc",display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8}}>
+          {editingCust ? (
+            <div style={{width:"100%"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
+                <span style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:0.4}}>Edit client</span>
+                <button onClick={()=>setEditingCust(false)} style={{border:"none",background:"none",color:C.faint,fontSize:16,cursor:"pointer",padding:0,lineHeight:1}}>✕</button>
+              </div>
+              {[["name","Full name *"],["phone","Phone number"],["email","Email"],["company_name","Company name"]].map(([k,ph])=>(
+                <input key={k} placeholder={ph} value={custForm[k]} onChange={e=>setCustForm(p=>({...p,[k]:e.target.value}))}
+                  style={{...AI,width:"100%",marginBottom:5,boxSizing:"border-box"}} />
+              ))}
+              <div style={{display:"flex",gap:6,marginTop:3}}>
+                <button onClick={()=>setEditingCust(false)} style={{...Btn,flex:1}}>Cancel</button>
+                <button onClick={saveEditCust} disabled={custSaving||!custForm.name.trim()}
+                  style={{...Btn,flex:2,background:C.green||"#059669",color:"#fff",opacity:(custSaving||!custForm.name.trim())?0.4:1}}>
+                  {custSaving?"Saving…":"Save changes"}
+                </button>
+              </div>
+            </div>
+          ) : (
+          <>
           <div>
             <div style={{fontSize:13,fontWeight:700,color:C.ink}}>{customer?.name||"Unknown"}</div>
+            {customer?.phone && <div style={{fontSize:12,color:C.muted,marginTop:2}}>📞 {customer.phone}</div>}
+            {customer?.email && <div style={{fontSize:12,color:C.muted,marginTop:2}}>✉️ {customer.email}</div>}
+            {customer?.company_name && <div style={{fontSize:12,color:C.muted,marginTop:2}}>🏢 {customer.company_name}</div>}
             {invoice.address && <div style={{fontSize:12,color:C.muted,marginTop:2}}>📍 {invoice.address}</div>}
           </div>
+          {customer?.id && <button onClick={openEditCust} title="Edit this client's info"
+            style={{border:"none",background:"none",color:C.muted,fontSize:14,cursor:"pointer",padding:"0 6px",marginLeft:"auto"}}>✏️</button>}
+          </>
+          )}
           {unitLabels.length>1 && (
             <div style={{background:unitLabel?"#0f172a":"#dc2626",color:"#fff",fontWeight:800,fontSize:14,
                 padding:"6px 16px",borderRadius:8,whiteSpace:"nowrap"}}>
