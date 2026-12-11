@@ -1132,19 +1132,6 @@ function useCalcResult(field) {
         )}
       </div>
 
-      {/* Optional note — only shown when area is marked optional */}
-      {area.is_optional && (
-        <div style={{padding:"0 10px 8px"}}>
-          <input
-            value={area.optional_note||""}
-            onChange={e=>onChange("optional_note",e.target.value)}
-            placeholder="📝 Note for this option (e.g. instead of spray roofline, do below)"
-            style={{width:"100%",padding:"5px 8px",borderRadius:6,border:"1px solid #fde68a",
-              background:"#fffbeb",color:"#92400e",fontSize:11,boxSizing:"border-box"}}
-          />
-        </div>
-      )}
-
       {/* measurements */}
       <div style={{ borderTop:`1px solid ${C.border}`, paddingTop:4, marginTop:2, position:"relative" }}>
   {calcOpen && (
@@ -1297,15 +1284,11 @@ function useCalcResult(field) {
             needs to know that doesn't fit into the material/measurement
             fields (e.g. "access from attic only", "customer wants extra
             care around recessed lights"). */}
-        {/* An optional area already has its own note box (above), so the second
-            general note is hidden there unless it holds different text. */}
-        {!(area.is_optional && (!(area.note||"").trim() || (area.note||"").trim()===(area.optional_note||"").trim())) && (
         <div style={{marginTop:4}}>
           <input placeholder="📝 Note for this area (optional) — shows on panel, print & email"
             value={area.note||""} onChange={e=>onChange("note",e.target.value)}
             style={{...I,width:"100%",fontSize:11,color:"#92400e",background:"#fffbeb",borderColor:"#fde68a"}} />
         </div>
-        )}
       </div>
     </div>
   );
@@ -2241,7 +2224,7 @@ export default function ProjectEstimate() {
         const isSavedOpenArea = savedUIState?.openAreaFloor===fl.name
           && savedUIState?.openAreaType===(a.area_type||"")
           && savedUIState?.openAreaOccurrence===occurrence;
-        const areaCard={temp_id:a.id,floor:fl.name,area_type:a.area_type,material:combos.length>0?"__combo__":(a.material||""),thickness_in:a.thickness_in||"",r_value:a.r_value||"",oc:a.oc||"",sqft:a.sqft||0,measurements,mh:"",ml:"",mq:"1",deduct_sqft:a.deduct_sqft||"",paint_sqft:a.paint_sqft||"",price_override:a.price_override||"",phase:a.phase||null,_collapsed:isSavedOpenArea?false:true,options:Array.isArray(a.options)?a.options:(typeof a.options==="string"?JSON.parse(a.options||"[]"):[]),mat_lines,is_optional:a.is_optional||false,optional_note:a.optional_note||"",note:a.note||""};
+        const areaCard={temp_id:a.id,floor:fl.name,area_type:a.area_type,material:combos.length>0?"__combo__":(a.material||""),thickness_in:a.thickness_in||"",r_value:a.r_value||"",oc:a.oc||"",sqft:a.sqft||0,measurements,mh:"",ml:"",mq:"1",deduct_sqft:a.deduct_sqft||"",paint_sqft:a.paint_sqft||"",price_override:a.price_override||"",phase:a.phase||null,_collapsed:isSavedOpenArea?false:true,options:Array.isArray(a.options)?a.options:(typeof a.options==="string"?JSON.parse(a.options||"[]"):[]),mat_lines,is_optional:a.is_optional||false,optional_note:"",note:[...new Set([(a.note||"").trim(),(a.optional_note||"").trim()].filter(Boolean))].join(" — ")};
         if(newAreas[fl.name]) newAreas[fl.name].push(areaCard);
       });
       setAreas(newAreas);
