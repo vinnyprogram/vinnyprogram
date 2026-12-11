@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+import { makeScopeCompare } from "../lib/floorSort";
 
 // Display-only formatting: "R-30" -> "R30" (matches the same change made in
 // the estimate panel) - only affects how it's shown here, not stored data.
@@ -22,6 +23,8 @@ function areaTypePriority(areaType){
   if(t.includes("basement")) return 6;
   return 7;
 }
+
+const scopeCompare = makeScopeCompare(areaTypePriority);
 
 const COMPANY = {
   name:         "Bright Choice Insulation",
@@ -72,7 +75,8 @@ export default function FieldReport() {
       if(p.optional_note && p.optional_note.trim()) g.notes.push({floor:fl?.name||"",text:p.optional_note.trim()});
       if(p.note && p.note.trim()) g.notes.push({floor:fl?.name||"",text:p.note.trim()});
     });
-    return byKey;
+    const sortedOpts = Object.values(byKey).sort(scopeCompare);
+    return Object.fromEntries(sortedOpts.map((g,i)=>[i,g]));
   },[areas,floors,segments]);
   const [user,     setUser]     = useState(null);
   const [loading,  setLoading]  = useState(true);
@@ -220,7 +224,7 @@ export default function FieldReport() {
       g.segs.push(...segments.filter(s=>s.area_id===a.id));
       if(a.note && a.note.trim()) g.notes.push({floor:fl?.name||"",text:a.note.trim()});
     });
-    const groups = Object.values(groupMap).sort((a,b)=>areaTypePriority(a.area_type)-areaTypePriority(b.area_type)||a.floorOrder-b.floorOrder);
+    const groups = Object.values(groupMap).sort(scopeCompare);
     groups.forEach(g=>{
       const thick = g.mat_lines[0]?.thickness_in || "";
       const specs = g.mat_lines.map(ml=>[ml.material,formatRValue(ml.r_value)].filter(Boolean).join(" ")).filter(Boolean);
@@ -580,7 +584,7 @@ export default function FieldReport() {
                 mg.notes = [...mg.notes, ...g.notes];
               });
 
-              const groups = Object.values(mergedMap).sort((a,b)=>areaTypePriority(a.area_type)-areaTypePriority(b.area_type)||a.floorOrder-b.floorOrder);
+              const groups = Object.values(mergedMap).sort(scopeCompare);
 
               return groups.map((g,i)=>{
                 const thick = g.materials[0]?.thickness_in||"";
@@ -740,7 +744,7 @@ export default function FieldReport() {
               merged[key].sqft += Number(o._area.sqft)||0;
               if(fl && !merged[key].floors.find(f=>f?.id===fl.id)) merged[key].floors.push(fl);
             });
-            const mergedOpts = Object.values(merged);
+            const mergedOpts = Object.values(merged).sort(scopeCompare);
 
             return (
               <div style={{marginBottom:16}}>

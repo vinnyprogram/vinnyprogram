@@ -8,7 +8,7 @@ import DebugLogButton from "../components/DebugLogButton";
 import { useAuth } from "../context/AuthContext";
 import AddressInput from "./AddressInput";
 import VoiceAreaCapture from "../components/VoiceAreaCapture";
-import { sortFloors } from "../lib/floorSort";
+import { sortFloors, makeScopeCompare } from "../lib/floorSort";
 import { getMyCompany } from "../lib/myCompany";
 import { loadFormDraft, saveFormDraft, clearFormDraft } from "../lib/formDraft";
 import { isFreshLoad } from "../utils/freshLoad";
@@ -152,6 +152,8 @@ function areaTypePriority(areaType){
   if(t.includes("basement")) return 6;
   return 7;
 }
+
+const scopeCompare = makeScopeCompare(areaTypePriority);
 
 function parseRValueNumber(rValue){
   if(!rValue) return 0;
@@ -1370,7 +1372,7 @@ function EstimatePanel({ floors, areas, materialMap, variantMap, crewNotes, proj
             g.measurements.push(...(a.measurements||[]));
             if(a.note&&a.note.trim()) g.notes.push({floor:a.floor,text:a.note.trim()});
           });
-          return Object.values(gm).sort((a,b)=>areaTypePriority(a.area_type)-areaTypePriority(b.area_type)||a.floorOrder-b.floorOrder);
+          return Object.values(gm).sort(scopeCompare);
         }
         function renderGroups(groups){
           return groups.map((g,i)=>{
@@ -1430,7 +1432,7 @@ function EstimatePanel({ floors, areas, materialMap, variantMap, crewNotes, proj
             }catch(e){ return []; }
           })
         );
-        const optionalAreas=floors.flatMap(floor=>(areas[floor]||[]).filter(a=>a.area_type&&a.is_optional).map(a=>({...a,floor})));
+        const optionalAreas=floors.flatMap(floor=>(areas[floor]||[]).filter(a=>a.area_type&&a.is_optional).map(a=>({...a,floor}))).sort((x,y)=>scopeCompare({area_type:x.area_type,floors:[x.floor]},{area_type:y.area_type,floors:[y.floor]}));
         if(!optionalAreas.length && !allSubOptions.length) return null;
         return (
           <div style={{marginTop:4,marginBottom:8,paddingTop:8,borderTop:`1px dashed ${C.border}`}}>
@@ -1480,7 +1482,7 @@ function EstimatePanel({ floors, areas, materialMap, variantMap, crewNotes, proj
                     merged[key].sqft += Number(o._area.sqft)||0;
                     if(!merged[key].floors.includes(o._floor)) merged[key].floors.push(o._floor);
                   });
-                  return Object.values(merged).map((o,i)=>{
+                  return Object.values(merged).sort(scopeCompare).map((o,i)=>{
                     const matLabel=(o.optMls.length>1?[o.optMls[0]?.thickness_in,"Combo:",o.optMls.map(ml=>[ml.material,formatRValue(ml.r_value)].filter(Boolean).join(" ")).join(" + ")].filter(Boolean).join(" "):[o.optMls[0]?.thickness_in,o.optMls[0]?.material,formatRValue(o.optMls[0]?.r_value)].filter(Boolean).join(" "));
                     const optTotalR = o.optMls.reduce((sum,ml)=>{
                       const r = parseInt((ml.r_value||"").replace(/\D/g,""))||0;
