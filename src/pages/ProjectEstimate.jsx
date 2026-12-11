@@ -1584,6 +1584,7 @@ export default function ProjectEstimate() {
   const addressParam=searchParams.get("address")||"";
   const isEditing=!!projectId;
   const [isLocked, setIsLocked] = useState(false); // true when pipeline_status is sent
+  const areaNoRef = useRef({}); // card temp_id -> permanent area number from the database
   const [loadedUpdatedAt, setLoadedUpdatedAt] = useState(null); // for conflict detection - the project's updated_at as of when THIS session last loaded/saved it
   function logEvent(msg){ sharedLogEvent(msg, "Estimate"); }
 
@@ -2247,6 +2248,7 @@ export default function ProjectEstimate() {
         const areaCard={temp_id:a.id,floor:fl.name,area_type:a.area_type,material:combos.length>0?"__combo__":(a.material||""),thickness_in:a.thickness_in||"",r_value:a.r_value||"",oc:a.oc||"",sqft:a.sqft||0,measurements,mh:"",ml:"",mq:"1",deduct_sqft:a.deduct_sqft||"",paint_sqft:a.paint_sqft||"",price_override:a.price_override||"",phase:a.phase||null,_collapsed:isSavedOpenArea?false:true,options:Array.isArray(a.options)?a.options:(typeof a.options==="string"?JSON.parse(a.options||"[]"):[]),mat_lines,is_optional:a.is_optional||false,optional_note:"",note:[...new Set([(a.note||"").trim(),(a.optional_note||"").trim()].filter(Boolean))].join(" — ")};
         if(newAreas[fl.name]) newAreas[fl.name].push(areaCard);
       });
+      areaNoRef.current = Object.fromEntries(primaryRows.filter(r=>r.area_no!=null).map(r=>[String(r.id), r.area_no]));
       setAreas(newAreas);
       // Force leads reload if empty
       if(!leads.length) loadLeads();
@@ -2849,7 +2851,6 @@ export default function ProjectEstimate() {
     const targetProjectId = projectId || savedProjectId;
     if(targetProjectId){
      const allComplete = floors.every(f=>(areas[f]||[]).every(a=>!a.area_type||isAreaComplete(a)));
-     const {data:currentProj} = await supabase.from("projects").select("pipeline_status").eq("id",targetProjectId).single();
 
      const uniqueFloors = [...new Set(floors)];
      const willHaveAnyAreas = uniqueFloors.some(floor=>
@@ -2885,22 +2886,58 @@ export default function ProjectEstimate() {
      // segments didn't survive the race) that showed up across every
      // floor. The claim below closes that window completely: only the
      // save that wins the atomic update is allowed to insert/delete at all.
-     const claimedAt = new Date().toISOString();
-     async function tryClaim(expectPrevUpdatedAt){
-       let q = supabase.from("projects").update({updated_at:claimedAt}).eq("id",targetProjectId);
-       if(expectPrevUpdatedAt) q = q.eq("updated_at", expectPrevUpdatedAt);
-       const {data, error} = await q.select("id");
-       if(error) throw error;
-       return !!(data && data.length>0);
+     // ONE-STEP SAVE: the whole estimate goes to the database in a single
+     // operation (save_estimate, see migration_area_numbers.sql). The database
+     // checks the version, updates each area in place by its permanent number,
+     // removes what is gone and stamps the job - all together, or nothing at
+     // all. A phone that locks or loses signal mid-save can no longer leave a
+     // second copy of the job behind, and two saves can never overlap.
+     const payloadFloors = uniqueFloors.map((name,i)=>({name,order_index:i+1}));
+     const cardTempIds = [];   // payload card index -> the card's temp_id
+     let _areaIdx=0;
+     const payloadAreas = uniqueFloors.flatMap(floor=>(committedAreas[floor]||[]).filter(a=>a.area_type).flatMap((a)=>{
+       const i=_areaIdx++;
+       cardTempIds[i]=String(a.temp_id);
+       const mls=(a.mat_lines&&a.mat_lines.length>0)?a.mat_lines:[{material:a.material||"",thickness_in:a.thickness_in||"",r_value:a.r_value||"",oc:a.oc||""}];
+       return mls.map((ml,mi)=>{
+         const mat=materialMap[ml.material];
+         const {qty,unit,unit_price,line_total}=calcAreaForSave(a,ml,mi,mat,variantMap);
+         return {
+           card_key:"k"+i, area_no:areaNoRef.current[String(a.temp_id)]??null, layer_no:mi, floor_name:floor,
+           area_type:a.area_type, material:ml.material, thickness_in:ml.thickness_in||null, r_value:ml.r_value,
+           sqft:a.sqft, qty, unit, unit_price, line_total, order_index:i*10+mi,
+           options:mi===0?(a.options||[]):[], paint_sqft:mi===0?Number(a.paint_sqft||0):0,
+           deduct_sqft:mi===0?Number(a.deduct_sqft||0):0, price_override:mi===0?(a.price_override||null):null,
+           phase:mi===0?(a.phase||null):null, is_optional:mi===0?(a.is_optional||false):false,
+           optional_note:mi===0?(a.optional_note||""):"", note:mi===0?(a.note||""):"",
+           segments: mi===0 ? (a.measurements||[]).map(m=>({height:m.h,length:m.l,qty:m.q||1,sqft:m.sqft,source:"field"})) : undefined,
+         };
+       });
+     }));
+     const callSave = (expectedUpdatedAt)=>supabase.rpc("save_estimate",{
+       p_project_id: targetProjectId,
+       p_expected_updated_at: expectedUpdatedAt||null,
+       p_project: {
+         name:projectName||"New Project", address:projectAddress||"",
+         lead_id:Number(effectiveLeadId)||null, crew_notes:JSON.stringify(crewNotes),
+         measurement_snapshot: buildMeasurementSnapshot(),
+       },
+       p_floors: payloadFloors,
+       p_areas: payloadAreas,
+       p_mark_measured: !!allComplete,
+     });
+     let {data:saveRes, error:saveErr} = await callSave(loadedUpdatedAt||null);
+     if(saveErr){
+       if(saveErr.code==="PGRST202" || /save_estimate/i.test(saveErr.message||"")){
+         throw new Error("The database needs its one-time update (migration_area_numbers.sql) before this version can save.");
+       }
+       throw saveErr;
      }
-     let claimed = await tryClaim(loadedUpdatedAt||null);
-     if(!claimed){
-       const { data:latestProj } = await supabase.from("projects").select("updated_at").eq("id",targetProjectId).maybeSingle();
-       logEvent(`⛔ CONFLICT DETECTED (${silent?"silent autosave":"manual save"}): server shows ${latestProj?.updated_at}, this session expected ${loadedUpdatedAt}`);
+     if(saveRes?.conflict){
+       logEvent(`⛔ CONFLICT DETECTED (${silent?"silent autosave":"manual save"}): server shows ${saveRes.current_updated_at}, this session expected ${loadedUpdatedAt}`);
        if(silent){
-         // Never interrupt the user for a background autosave - just skip
-         // this attempt silently and let the next timer tick (or their
-         // next manual Save) re-check.
+         // Never interrupt the user for a background autosave - skip this
+         // attempt and let the next timer tick (or their next manual Save) re-check.
          setSaving(false);
          setHasUnsavedChanges(true);
          return;
@@ -2915,122 +2952,16 @@ export default function ProjectEstimate() {
          setHasUnsavedChanges(true);
          return;
        }
-       // User chose to keep their own local changes - claim unconditionally
-       // now (they explicitly chose to overwrite), then fall through to save.
        logEvent("User chose to keep local changes and overwrite the other device's save");
-       claimed = await tryClaim(null);
-       if(!claimed) throw new Error("Could not save: project row not found.");
+       ({data:saveRes, error:saveErr} = await callSave(null));
+       if(saveErr) throw saveErr;
+       if(!saveRes?.ok) throw new Error("Could not save: the job could not be updated.");
      } else {
-       logEvent("Conflict check passed - no newer save from elsewhere (save claimed atomically)");
+       logEvent("Conflict check passed - saved in one step");
      }
-     // From here on, THIS save - and only this save - owns the row. Any
-     // other save attempt (this tab or another) will fail its own claim
-     // the moment it tries, because updated_at no longer matches what it
-     // last loaded.
-     setLoadedUpdatedAt(claimedAt);
-
-     // ARCHITECTURE: insert the NEW floors/areas/segments FIRST, fully
-     // confirmed successful, and only THEN delete the OLD ones - never the
-     // other way around. Previously this deleted old data first and
-     // re-inserted after; if the insert failed partway (for any reason -
-     // a bug, a transient database error, anything), the delete had
-     // already gone through and the old data was simply gone. With this
-     // order, the worst any failure can do is leave old and new data
-     // both present temporarily (annoying, fully recoverable) - it can
-     // never result in zero data.
-     const { data:oldAreaRows, error:oldAreaSelErr } = await supabase.from("areas").select("id").eq("project_id",targetProjectId);
-     if(oldAreaSelErr) throw oldAreaSelErr;
-     const { data:oldFloorRows, error:oldFloorSelErr } = await supabase.from("floors").select("id").eq("project_id",targetProjectId);
-     if(oldFloorSelErr) throw oldFloorSelErr;
-     const oldAreaIds = (oldAreaRows||[]).map(a=>a.id);
-     const oldFloorIds = (oldFloorRows||[]).map(f=>f.id);
-
-     // insert NEW floors — old ones still exist untouched at this point
-     const {data:floorRows, error:floorInsErr} = await supabase.from("floors").insert(
-       uniqueFloors.map((name,i)=>({project_id:targetProjectId,name,order_index:i+1,company_id:companyId}))
-     ).select();
-     if(floorInsErr) throw floorInsErr; // old data still 100% intact
-     const floorMap={};
-     (floorRows||[]).forEach(f=>{floorMap[f.name]=f.id;});
-     const newFloorIds = (floorRows||[]).map(f=>f.id);
-
-     // build and insert NEW areas, referencing the NEW floor ids
-     let _updateAreaIdx=0;
-     const allAreas=uniqueFloors.flatMap(floor=>(committedAreas[floor]||[]).filter(a=>a.area_type).flatMap((a)=>{
-       const i=_updateAreaIdx++;
-       const mls=(a.mat_lines&&a.mat_lines.length>0)?a.mat_lines:[{material:a.material||"",thickness_in:a.thickness_in||"",r_value:a.r_value||"",oc:a.oc||""}];
-       return mls.map((ml,mi)=>{
-         const mat=materialMap[ml.material];
-         const {qty,unit,unit_price,line_total}=calcAreaForSave(a,ml,mi,mat,variantMap);
-         return {project_id:targetProjectId,floor_id:floorMap[floor],area_type:a.area_type,material:ml.material,thickness_in:ml.thickness_in||null,r_value:ml.r_value,sqft:a.sqft,qty,unit,unit_price,line_total,order_index:i*10+mi,company_id:companyId,options:mi===0?(a.options||[]):[],paint_sqft:mi===0?Number(a.paint_sqft||0):0,deduct_sqft:mi===0?Number(a.deduct_sqft||0):0,price_override:mi===0?(a.price_override||null):null,phase:mi===0?(a.phase||null):null,is_optional:mi===0?(a.is_optional||false):false,optional_note:mi===0?(a.optional_note||""):"",note:mi===0?(a.note||""):""};
-       });
-     }));
-
-     if(allAreas.length>0){
-       const {data:areaRows, error:areaInsErr}=await supabase.from("areas").insert(allAreas).select();
-       if(areaInsErr){
-         // roll back the new floors we just inserted — old data still untouched
-         await supabase.from("floors").delete().in("id", newFloorIds);
-         throw areaInsErr;
-       }
-       const orderToId={};
-       (areaRows||[]).forEach(r=>{ orderToId[r.order_index]=r.id; });
-       const segs=[];let _si=0;
-       uniqueFloors.forEach(floor=>{
-         (committedAreas[floor]||[]).filter(a=>a.area_type).forEach(a=>{
-           const primaryId=orderToId[_si*10];_si++;
-           if(!primaryId)return;
-           (a.measurements||[]).forEach(m=>segs.push({area_id:primaryId,height:m.h,length:m.l,qty:m.q||1,sqft:m.sqft,source:"field",company_id:companyId}));
-         });
-       });
-       if(segs.length>0){
-         const {error:segInsErr} = await supabase.from("segments").insert(segs);
-         if(segInsErr){
-           // roll back the new areas + floors — old data still untouched
-           await supabase.from("areas").delete().in("id", (areaRows||[]).map(r=>r.id));
-           await supabase.from("floors").delete().in("id", newFloorIds);
-           throw segInsErr;
-         }
-       }
-     }
-
-     // Everything new is confirmed safely in place - only now is it safe
-     // to remove the old rows.
-     if(oldAreaIds.length){
-       const { error:segDelErr } = await supabase.from("segments").delete().in("area_id", oldAreaIds);
-       if(segDelErr) throw segDelErr;
-       const { error:areaDelErr } = await supabase.from("areas").delete().in("id", oldAreaIds);
-       if(areaDelErr) throw areaDelErr;
-     }
-     if(oldFloorIds.length){
-       const { error:floorDelErr } = await supabase.from("floors").delete().in("id", oldFloorIds);
-       if(floorDelErr) throw floorDelErr;
-     }
-
-     // Only now, with the new data confirmed in and the old data cleaned
-     // up, update the project's own fields - including the measurement
-     // snapshot, which should only ever reflect data we've actually
-     // confirmed made it into areas/floors, never an attempt that failed.
-     const nowIso = new Date().toISOString();
-     const updateFields = {
-        name:projectName||"New Project",
-        address:projectAddress||"",
-        lead_id:Number(effectiveLeadId)||null,
-        crew_notes:JSON.stringify(crewNotes),
-        measurement_snapshot: buildMeasurementSnapshot(),
-        updated_at: nowIso,
-      };
-     if(allComplete && (currentProj?.pipeline_status||"Draft")==="Draft"){
-        updateFields.pipeline_status = "Measured";
-      }
-      const {data:updData, error:updErr} = await supabase.from("projects").update(updateFields).eq("id", targetProjectId).select("updated_at").maybeSingle();
-      if(updErr) throw updErr;
-      // Use whatever the database actually recorded, not our own guessed
-      // timestamp - if a database trigger stamps its own updated_at value
-      // (a common pattern), our guess would never quite match it, causing
-      // this session's OWN next save to be falsely flagged as a conflict
-      // with itself.
-      setLoadedUpdatedAt(updData?.updated_at || nowIso);
+     // Remember each area's permanent number (new areas just received theirs).
+     (saveRes?.areas||[]).forEach(x=>{ const t=cardTempIds[Number(String(x.card_key).slice(1))]; if(t!==undefined) areaNoRef.current[t]=x.area_no; });
+     setLoadedUpdatedAt(saveRes?.updated_at || new Date().toISOString());
       logEvent("✅ Save completed successfully (existing project updated)");
 
     wasSaved.current = true;
