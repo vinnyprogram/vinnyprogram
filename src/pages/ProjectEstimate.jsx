@@ -471,6 +471,38 @@ async function saveNew() {
 }
 
 // ── AreaRow ───────────────────────────────────────────────────────────────────
+// A dropdown that always ends with "✏️ Other": choosing it turns the field into a
+// text box; whatever is typed is used (and remembered through onSaveNew).
+function OtherSelect({ value, options, placeholder, onChange, onSaveNew, style, extra }) {
+  const [typing,setTyping] = useState(false);
+  const [draft,setDraft]   = useState("");
+  const inList = !value || value.startsWith("__") || options.includes(value);
+  function commit(){
+    const v = draft.trim();
+    setTyping(false); setDraft("");
+    if(v){ onChange(v); onSaveNew?.(v); }
+  }
+  if(typing){
+    return (
+      <input autoFocus placeholder="Type, press Enter" value={draft}
+        onChange={e=>setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={e=>{ if(e.key==="Enter"){ e.preventDefault(); commit(); } if(e.key==="Escape"){ setTyping(false); setDraft(""); } }}
+        style={{...style, border:"2px solid #059669", borderRadius:6, padding:"0 6px"}} />
+    );
+  }
+  return (
+    <select style={style} value={inList?(value||""):"__typed__"}
+      onChange={e=>{ if(e.target.value==="__other__"){ setTyping(true); } else if(e.target.value!=="__typed__"){ onChange(e.target.value); } }}>
+      <option value="">{placeholder}</option>
+      {options.map(o=><option key={o} value={o}>{o}</option>)}
+      {!inList && <option value="__typed__">{value}</option>}
+      {(extra||[]).map(x=><option key={x.value} value={x.value}>{x.label}</option>)}
+      <option value="__other__">✏️ Other</option>
+    </select>
+  );
+}
+
 function AreaRow({ area, matTypesLive, materials, materialMap, variantMap, onChange, onDelete, onMove, onCopy, floors, activeFloor, saveOptionsOnly, onMaterialAdded, baseAreaTypes, onSaveCustomAreaType, onSaveCustomThickOpt, onSaveCustomRVal, dbThickOpts, dbRVals }) {
   const effectiveThickOpts = (dbThickOpts&&dbThickOpts.length>0) ? dbThickOpts : THICK_OPTS;
   const effectiveRVals     = (dbRVals&&dbRVals.length>0) ? dbRVals : R_VALS;
@@ -628,6 +660,12 @@ function useCalcResult(field) {
   async function saveCustomMaterial(val, idx=0) {
     if(!val) return;
     updateMatLine(idx, "material", val);
+    return registerMaterial(val);
+  }
+  // Saves a typed-in material to the company's list (so it is offered next time)
+  // without touching any line of this card - used by the Options section too.
+  async function registerMaterial(val) {
+    if(!val) return;
     try {
       const {data:{user}} = await supabase.auth.getUser();
       if(!user) return;
@@ -987,9 +1025,8 @@ function useCalcResult(field) {
                   <option value="">R-Val</option>{effectiveRVals.map(r=><option key={r}>{r}</option>)}
                   <option value="__other__">✏️ Other</option>
                 </select>
-                <select style={{...XS,flex:1}} value={ml.oc||""} onChange={e=>updateMatLine(idx,"oc",e.target.value)}>
-                  <option value="">Spacing</option>{OC_OPTS.map(o=><option key={o}>{o}</option>)}
-                </select>
+                <OtherSelect style={{...XS,flex:1}} value={ml.oc||""} placeholder="Spacing"
+                  options={OC_OPTS} onChange={v=>updateMatLine(idx,"oc",v)} />
               </div>
               {(ml._custom_thick || (ml.thickness_in && !effectiveThickOpts.includes(ml.thickness_in))) && (
               <input placeholder="Custom thickness e.g. 3in" style={{...XS,width:"100%",marginBottom:2}}
@@ -1032,20 +1069,23 @@ function useCalcResult(field) {
                 style={{...XS,width:"100%",fontSize:11,marginBottom:4,color:"#64748b"}}/>
               {!isOptCombo?(
                 <div style={{display:"flex",gap:4,marginBottom:4}}>
-                  <select style={{...XS,flex:3}} value={opt.material||""} onChange={e=>{
-                    if(e.target.value==="__combo__"){
-                      const opts=[...areaOptions];
-                      opts[oi]={...opts[oi],material:"__combo__",mat_lines:[
-                        {id:1,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""},
-                        {id:2,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""}
-                      ]};
-                      onChange("options",opts);
-                    } else { updateOpt("material",e.target.value); }
-                  }}>
-                    <option value="">Material</option>{(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=><option key={m.id||m.name}>{m.name}</option>)}<option value="__combo__">⚡ Combo</option>
-                  </select>
-                  <select style={{...XS,flex:1}} value={opt.thickness_in||matLines[0].thickness_in||""} onChange={e=>updateOpt("thickness_in",e.target.value)}><option value="">Thick</option>{effectiveThickOpts.map(t=><option key={t}>{t}</option>)}</select>
-                  <select style={{...XS,flex:1}} value={opt.r_value||matLines[0].r_value||""} onChange={e=>updateOpt("r_value",e.target.value)}><option value="">R-Val</option>{effectiveRVals.map(r=><option key={r}>{r}</option>)}</select>
+                  <OtherSelect style={{...XS,flex:3}} value={opt.material||""} placeholder="Material"
+                    options={matOptNames} extra={[{value:"__combo__",label:"⚡ Combo"}]}
+                    onSaveNew={registerMaterial}
+                    onChange={v=>{
+                      if(v==="__combo__"){
+                        const opts=[...areaOptions];
+                        opts[oi]={...opts[oi],material:"__combo__",mat_lines:[
+                          {id:1,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""},
+                          {id:2,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""}
+                        ]};
+                        onChange("options",opts);
+                      } else { updateOpt("material",v); }
+                    }} />
+                  <OtherSelect style={{...XS,flex:1}} value={opt.thickness_in||matLines[0].thickness_in||""} placeholder="Thick"
+                    options={effectiveThickOpts} onSaveNew={onSaveCustomThickOpt} onChange={v=>updateOpt("thickness_in",v)} />
+                  <OtherSelect style={{...XS,flex:1}} value={opt.r_value||matLines[0].r_value||""} placeholder="R-Val"
+                    options={effectiveRVals} onSaveNew={onSaveCustomRVal} onChange={v=>updateOpt("r_value",v)} />
                 </div>
               ):(
                 <div style={{background:"#fff7ed",borderRadius:6,padding:"6px 8px",marginBottom:4}}>
@@ -1063,13 +1103,17 @@ function useCalcResult(field) {
                   {optLines.map((ol,li)=>(
                     <div key={li} style={{marginBottom:6,paddingBottom:6,borderBottom:li<optLines.length-1?"1px dashed #fde68a":"none"}}>
                       <div style={{display:"flex",gap:4,marginBottom:3,alignItems:"center"}}>
-                        <select style={{...XS,flex:1}} value={ol.material||""} onChange={e=>updateOptLine(li,"material",e.target.value)}><option value="">Material {li+1}</option>{(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=><option key={m.id||m.name}>{m.name}</option>)}</select>
+                        <OtherSelect style={{...XS,flex:1}} value={ol.material||""} placeholder={`Material ${li+1}`}
+                          options={matOptNames} onSaveNew={registerMaterial} onChange={v=>updateOptLine(li,"material",v)} />
                         {optLines.length>2&&<button onClick={()=>{const lines=optLines.filter((_,j)=>j!==li);const opts=[...areaOptions];opts[oi]={...opts[oi],mat_lines:lines};onChange("options",opts);}} style={{border:"none",background:"none",color:C.faint,cursor:"pointer",fontSize:13,padding:0}}>✕</button>}
                       </div>
                       <div style={{display:"flex",gap:4}}>
-                        <select style={{...XS,flex:1}} value={ol.thickness_in||""} onChange={e=>updateOptLine(li,"thickness_in",e.target.value)}><option value="">Thick</option>{effectiveThickOpts.map(t=><option key={t}>{t}</option>)}</select>
-                        <select style={{...XS,flex:1}} value={ol.r_value||""} onChange={e=>updateOptLine(li,"r_value",e.target.value)}><option value="">R-Val</option>{effectiveRVals.map(r=><option key={r}>{r}</option>)}</select>
-                        <select style={{...XS,flex:1}} value={ol.oc||""} onChange={e=>updateOptLine(li,"oc",e.target.value)}><option value="">OC</option>{OC_OPTS.map(o=><option key={o}>{o}</option>)}</select>
+                        <OtherSelect style={{...XS,flex:1}} value={ol.thickness_in||""} placeholder="Thick"
+                          options={effectiveThickOpts} onSaveNew={onSaveCustomThickOpt} onChange={v=>updateOptLine(li,"thickness_in",v)} />
+                        <OtherSelect style={{...XS,flex:1}} value={ol.r_value||""} placeholder="R-Val"
+                          options={effectiveRVals} onSaveNew={onSaveCustomRVal} onChange={v=>updateOptLine(li,"r_value",v)} />
+                        <OtherSelect style={{...XS,flex:1}} value={ol.oc||""} placeholder="OC"
+                          options={OC_OPTS} onChange={v=>updateOptLine(li,"oc",v)} />
                       </div>
                     </div>
                   ))}
