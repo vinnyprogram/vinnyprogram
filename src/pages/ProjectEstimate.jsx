@@ -1584,8 +1584,12 @@ export default function ProjectEstimate() {
   const addressParam=searchParams.get("address")||"";
   const isEditing=!!projectId;
   const [isLocked, setIsLocked] = useState(false); // true when pipeline_status is sent
+  // The version stamp is also kept in a ref: an autosave timer that was armed before a
+  // save finished would otherwise still hold the OLD stamp and flag a conflict with itself.
+  const loadedUpdatedAtRef = useRef(null);
   const areaNoRef = useRef({}); // card temp_id -> permanent area number from the database
-  const [loadedUpdatedAt, setLoadedUpdatedAt] = useState(null); // for conflict detection - the project's updated_at as of when THIS session last loaded/saved it
+  function setLoadedUpdatedAt(v){ loadedUpdatedAtRef.current = v; setLoadedUpdatedAtState(v); }
+  const [loadedUpdatedAt, setLoadedUpdatedAtState] = useState(null); // for conflict detection - the project's updated_at as of when THIS session last loaded/saved it
   function logEvent(msg){ sharedLogEvent(msg, "Estimate"); }
 
   const [floors, setFloorsRaw]=useState(["Attic","3rd","2nd","1st","Basement"]);
@@ -2926,7 +2930,7 @@ export default function ProjectEstimate() {
        p_areas: payloadAreas,
        p_mark_measured: !!allComplete,
      });
-     let {data:saveRes, error:saveErr} = await callSave(loadedUpdatedAt||null);
+     let {data:saveRes, error:saveErr} = await callSave(loadedUpdatedAtRef.current||null);
      if(saveErr){
        if(saveErr.code==="PGRST202" || /save_estimate/i.test(saveErr.message||"")){
          throw new Error("The database needs its one-time update (migration_area_numbers.sql) before this version can save.");
@@ -2934,7 +2938,7 @@ export default function ProjectEstimate() {
        throw saveErr;
      }
      if(saveRes?.conflict){
-       logEvent(`⛔ CONFLICT DETECTED (${silent?"silent autosave":"manual save"}): server shows ${saveRes.current_updated_at}, this session expected ${loadedUpdatedAt}`);
+       logEvent(`⛔ CONFLICT DETECTED (${silent?"silent autosave":"manual save"}): server shows ${saveRes.current_updated_at}, this session expected ${loadedUpdatedAtRef.current}`);
        if(silent){
          // Never interrupt the user for a background autosave - skip this
          // attempt and let the next timer tick (or their next manual Save) re-check.
