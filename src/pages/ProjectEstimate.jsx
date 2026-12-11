@@ -634,10 +634,21 @@ function useCalcResult(field) {
       const {data:cd} = await getMyCompany(user.id);
       if(!cd) return;
       const {data:existing} = await supabase.from("materials").select("id").eq("company_id",cd.id).eq("name",val).maybeSingle();
+      let newMat = null;
       if(!existing){
-        const {data:newMat} = await supabase.from("materials").insert([{company_id:cd.id,name:val,unit:"board_ft",price_per_unit:0}]).select().single();
-        onMaterialAdded?.(newMat);
-      } else { onMaterialAdded?.(); }
+        const r = await supabase.from("materials").insert([{company_id:cd.id,name:val,unit:"board_ft",price_per_unit:0}]).select().single();
+        newMat = r.data;
+      }
+      // The material dropdown is fed by the Settings material list (material_types),
+      // so a new material must be added THERE too, otherwise it is saved but never
+      // shows up in the list for the next estimate.
+      const {data:typeRows} = await supabase.from("material_types").select("id,name,sort_order").eq("company_id",cd.id);
+      if(typeRows && typeRows.length>0 && !typeRows.some(t=>(t.name||"").trim().toLowerCase()===val.toLowerCase())){
+        const nextSort = Math.max(...typeRows.map(t=>Number(t.sort_order)||0))+1;
+        const {error:tErr} = await supabase.from("material_types").insert([{company_id:cd.id,name:val,unit:"sqft",r_per_inch:null,sort_order:nextSort}]);
+        if(tErr) console.error("add to material list:",tErr);
+      }
+      onMaterialAdded?.(newMat||undefined);
     } catch(e){ console.error("saveCustomMaterial error:",e); }
   }
 
@@ -1932,6 +1943,14 @@ export default function ProjectEstimate() {
   function loadMaterials(newMaterial){
     if(newMaterial) setMaterials(prev=>[...prev,newMaterial]);
     supabase.from("materials").select("*").then(({data})=>{if(data) setMaterials(data);});
+    // also refresh the dropdown list (Settings material list)
+    supabase.auth.getUser().then(async({data:{user}})=>{
+      if(!user) return;
+      const {data:cd}=await getMyCompany(user.id);
+      if(!cd) return;
+      supabase.from("material_types").select("*").eq("company_id",cd.id).order("sort_order")
+        .then(({data})=>{if(data) setMatTypesLive(data);});
+    });
   }
 
   async function saveCustomAreaType(name){
