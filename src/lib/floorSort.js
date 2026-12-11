@@ -32,8 +32,9 @@ export function compareFloors(a, b) {
 
 // Order for the scope lists (estimate panel, print sheet, options): roof line
 // items first, then floor by floor from the top (Attic, 3rd, 2nd, 1st, Garage,
-// Basement...), and inside a floor by area type. A group that spans several
-// floors sits at its highest floor.
+// Basement...). On each floor the areas that are only on that floor come
+// first, then the ones shared with other floors (they sit at their highest
+// floor), and inside each of those by area type.
 export function makeScopeCompare(areaTypePriority) {
   const nm  = f => (typeof f === "string" ? f : f?.name) || "";
   const top = g => [...(g.floors || [])].map(nm).sort(compareFloors)[0] || "";
@@ -43,6 +44,10 @@ export function makeScopeCompare(areaTypePriority) {
     if (ra !== rb) return ra - rb;
     const f = compareFloors(top(a), top(b));
     if (f) return f;
+    // On the same top floor, areas that are only on that floor come first and
+    // areas shared by several floors ("2nd, 1st - Exterior Wall") go under them.
+    const ma = (a.floors || []).length > 1 ? 1 : 0, mb = (b.floors || []).length > 1 ? 1 : 0;
+    if (ma !== mb) return ma - mb;
     return pa - pb;
   };
 }
