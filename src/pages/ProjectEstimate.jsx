@@ -2078,10 +2078,54 @@ export default function ProjectEstimate() {
       const restoredFloor = (savedUIState?.activeFloor && floorNames.includes(savedUIState.activeFloor))
         ? savedUIState.activeFloor : floorNames[0];
       setFloors(floorNames); setActiveFloor(restoredFloor);
-      const {data:areaRows}=await supabase.from("areas").select("*").eq("project_id",projectId).order("order_index");
+      const {data:areaRowsRaw}=await supabase.from("areas").select("*").eq("project_id",projectId).order("order_index");
+      let areaRows = areaRowsRaw;
       const areaIds=(areaRows||[]).map(a=>a.id);
       let segRows=[];
       if(areaIds.length){const {data:segs}=await supabase.from("segments").select("*").in("area_id",areaIds);segRows=segs||[];}
+      // ── Two copies of the whole job ──────────────────────────────────────
+      // Every save writes a brand-new set of floors/areas/measurements and only
+      // then deletes the old set. If the phone is locked or switched away in
+      // between (or two phones overlap), BOTH sets stay in the database: every
+      // area shows twice, and one copy is collapsed to "total×1". The two sets
+      // sit on different floor rows that share the same floor NAME. Keep only
+      // one set: the one whose areas have their measurements saved (the most
+      // complete), and if both are complete, the newest.
+      {
+        const byName = {};
+        floorRows.forEach(f=>{ (byName[f.name]=byName[f.name]||[]).push(f); });
+        const dropFloorIds = new Set();
+        Object.values(byName).forEach(rows=>{
+          if(rows.length<2) return;
+          const scored = rows.map(f=>{
+            const prim = (areaRows||[]).filter(a=>a.floor_id===f.id && (a.order_index%10===0));
+            const withSeg = prim.filter(a=>segRows.some(sg=>sg.area_id===a.id)).length;
+            return { f, cov: prim.length ? withSeg/prim.length : 0, n: prim.length, t: new Date(f.created_at||0).getTime()||0 };
+          }).sort((x,y)=>(y.cov-x.cov)||(y.t-x.t)||(y.n-x.n));
+          scored.slice(1).forEach(r=>dropFloorIds.add(r.f.id));
+        });
+        if(dropFloorIds.size){
+          const dropAreaIds = (areaRows||[]).filter(a=>dropFloorIds.has(a.floor_id)).map(a=>a.id);
+          areaRows = (areaRows||[]).filter(a=>!dropFloorIds.has(a.floor_id));
+          segRows = segRows.filter(sg=>!dropAreaIds.includes(sg.area_id));
+          logEvent(`Found two saved copies of this job - showing the complete one (hid ${dropAreaIds.length} duplicate area row(s))`);
+          // Clean the database too, but only for copies older than 3 minutes - a
+          // newer one could be another phone's save that is still in progress.
+          const old = floorRows.filter(f=>dropFloorIds.has(f.id));
+          const allOld = old.every(f=>f.created_at && Date.now()-new Date(f.created_at).getTime()>3*60*1000);
+          if(allOld){
+            (async()=>{
+              try{
+                if(dropAreaIds.length){
+                  await supabase.from("segments").delete().in("area_id",dropAreaIds);
+                  await supabase.from("areas").delete().in("id",dropAreaIds);
+                }
+                await supabase.from("floors").delete().in("id",[...dropFloorIds]);
+              }catch(e){ console.error("duplicate-copy cleanup",e); }
+            })();
+          }
+        }
+      }
       const newAreas={};
       floorNames.forEach(f=>{newAreas[f]=[];});
       const sortedAreaRows=[...(areaRows||[])].sort((a,b)=>a.order_index-b.order_index);
@@ -2091,7 +2135,7 @@ export default function ProjectEstimate() {
       // database can briefly hold a second, half-written copy of an area: same
       // floor, type, material and size, but with NO measurements saved. Showing
       // both made every area look duplicated (and a push to Board & Plaster then
-      // copied the duplicates). Hide that empty twin and remove it from the database.
+      // copied the duplicates). Hide that empty twin (the next save removes it for good).
       {
         const hasSegs = id => segRows.some(s=>s.area_id===id);
         const sig = r => [r.floor_id, r.area_type||"", r.material||"", Math.round(Number(r.sqft||0)*100)].join("|");
@@ -2106,7 +2150,6 @@ export default function ProjectEstimate() {
           primaryRows = primaryRows.filter(r=>!gone.has(r.id));
           secondaryRows = secondaryRows.filter(r=>!gone.has(r.id));
           logEvent(`Hid ${orphans.length} half-saved duplicate area(s) on load`);
-          supabase.from("areas").delete().in("id",[...gone]).then(({error})=>{ if(error) console.error("orphan cleanup",error); });
         }
       }
       const areaTypeOccurrence = {};
