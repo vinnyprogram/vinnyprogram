@@ -1390,6 +1390,11 @@ function EstimatePanel({ floors, areas, materialMap, variantMap, crewNotes, proj
                       {!(a.sqft>0)&&<span style={{color:"#b45309",fontWeight:700}}> — ⚠ INCOMPLETE, not yet measured</span>}
                     </div>
                     {measStr&&<div style={{fontSize:10,color:C.faint,lineHeight:1.5}}>{measStr}{Number(a.deduct_sqft)>0&&<span style={{color:"#ef4444",fontWeight:700,marginLeft:6}}>−{fmt(a.deduct_sqft)} ft² deducted</span>}</div>}
+                {(()=>{
+                  const foam = mls.some(ml=>{ const m=(ml.material||"").toLowerCase(); return m.includes("closed")||m.includes("open cell")||m.includes("open-cell"); });
+                  return foam && Number(a.paint_sqft)>0 ? <div style={{fontSize:10,color:"#c2410c"}}>🎨 Paint {fmt(a.paint_sqft)} ft²</div> : null;
+                })()}
+                {a.note&&a.note.trim()&&<div style={{fontSize:10,color:"#92400e",fontStyle:"italic",marginTop:1}}>📝 {a.note.trim()}</div>}
                 {a.optional_note&&<div style={{fontSize:10,color:"#92400e",fontStyle:"italic",marginTop:1}}>📝 {a.optional_note}</div>}
                   </div>
                 </div>

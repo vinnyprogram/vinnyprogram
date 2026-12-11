@@ -46,22 +46,34 @@ export default function FieldReport() {
   const [project,  setProject]  = useState(null);
   const [lead,     setLead]     = useState(null);
   const [areas,    setAreas]    = useState([]);
-  // Compute optional group map at component level so it's accessible in render
-  const optGroupMapComputed = useMemo(()=>{
-    const ogm = {};
-    (areas||[]).forEach(a=>{
-      if(!a.is_optional||!a.area_type||!a.sqft) return;
-      const key = (a.floor_id||"")+"||||"+(a.area_type||"")+"||||"+(a.sqft||0);
-      if(!ogm[key]) ogm[key]={area_type:a.area_type,floor:null,floorOrder:0,sqft:a.sqft||0,materials:[],optional_note:a.optional_note||""};
-      const og=ogm[key];
-      const exists=og.materials.find(m=>m.material===a.material&&m.r_value===a.r_value);
-      if(!exists) og.materials.push({material:a.material||"",thickness_in:a.thickness_in||"",r_value:a.r_value||""});
-      if(a.optional_note) og.optional_note=a.optional_note;
-    });
-    return ogm;
-  },[areas]);
   const [floors,   setFloors]   = useState([]);
   const [segments, setSegments] = useState([]);
+  // Customer-choice options (areas marked optional), built the same way as the
+  // regular scope: the primary row carries the flags (optional, deductions,
+  // paint, notes) and the rows right after it are the extra combo layers.
+  // Before, only rows flagged optional were read, so combo layers, measurements,
+  // deductions and paint were all dropped from the options.
+  const optGroupMapComputed = useMemo(()=>{
+    const all = [...(areas||[])].sort((a,b)=>a.order_index-b.order_index);
+    const byKey = {};
+    all.filter(p=>p.is_optional && p.area_type && p.order_index%10===0).forEach(p=>{
+      const combos = all.filter(s=>s.floor_id===p.floor_id && s.order_index>p.order_index && s.order_index<p.order_index+10);
+      const materials = [p,...combos].map(r=>({material:r.material||"",thickness_in:r.thickness_in||"",r_value:r.r_value||""}));
+      const hasFoam = materials.some(ml=>{ const m=(ml.material||"").toLowerCase(); return m.includes("closed")||m.includes("open cell")||m.includes("open-cell"); });
+      const fl = (floors||[]).find(f=>f.id===p.floor_id)||null;
+      const key = p.area_type+"||||"+materials.map(m=>m.material+"|"+m.thickness_in+"|"+m.r_value).join("~");
+      if(!byKey[key]) byKey[key]={area_type:p.area_type,floors:[],materials,sqft:0,deduct:0,paint_sqft:0,segs:[],notes:[]};
+      const g = byKey[key];
+      if(fl && !g.floors.find(f=>f.id===fl.id)) g.floors.push(fl);
+      g.sqft += Number(p.sqft)||0;
+      g.deduct += Number(p.deduct_sqft)||0;
+      if(hasFoam) g.paint_sqft += Number(p.paint_sqft)||0;
+      g.segs.push(...(segments||[]).filter(s=>s.area_id===p.id));
+      if(p.optional_note && p.optional_note.trim()) g.notes.push({floor:fl?.name||"",text:p.optional_note.trim()});
+      if(p.note && p.note.trim()) g.notes.push({floor:fl?.name||"",text:p.note.trim()});
+    });
+    return byKey;
+  },[areas,floors,segments]);
   const [user,     setUser]     = useState(null);
   const [loading,  setLoading]  = useState(true);
   const [options,  setOptions]  = useState([]);  // optional items
@@ -232,23 +244,19 @@ export default function FieldReport() {
     // ⭐ Options (Customer Choice) — the areas marked "optional", same section
     // the printed report shows separately with its own sqft/materials.
     if(Object.keys(optGroupMapComputed).length>0){
-      const optMerged = {};
-      Object.values(optGroupMapComputed).forEach(g=>{
-        const matKey = g.materials.map(m=>m.material+(m.thickness_in||"")+(m.r_value||"")).sort().join("+");
-        const key = g.area_type+"||||"+matKey;
-        if(!optMerged[key]) optMerged[key]={...g,floors:[g.floor],sqft:g.sqft};
-        else {
-          if(!optMerged[key].floors.find(f=>f?.id===g.floor?.id)) optMerged[key].floors.push(g.floor);
-          optMerged[key].sqft+=g.sqft;
-          if(g.optional_note) optMerged[key].optional_note=g.optional_note;
-        }
-      });
       pushBlank();
       lines.push("OPTIONS (CUSTOMER CHOICE)");
-      Object.values(optMerged).forEach(g=>{
-        const matLabel = (g.materials.length>1?[g.materials[0]?.thickness_in,"Combo:",g.materials.map(ml=>[ml.material,ml.r_value].filter(Boolean).join(" ")).join(" + ")].filter(Boolean).join(" "):[g.materials[0]?.thickness_in,g.materials[0]?.material,g.materials[0]?.r_value].filter(Boolean).join(" "));
-        lines.push(`- ${g.area_type} ${matLabel} - ${fmt(g.sqft)}ft²`);
-        if(g.optional_note) lines.push(`  ${g.optional_note}`);
+      Object.values(optGroupMapComputed).forEach(g=>{
+        const specs = g.materials.map(ml=>[ml.material,formatRValue(ml.r_value)].filter(Boolean).join(" ")).filter(Boolean);
+        const thick = g.materials[0]?.thickness_in||"";
+        const matLabel = g.materials.length>1 ? [thick,"Combo:",specs.join(" + ")].filter(Boolean).join(" ") : [thick,specs[0]].filter(Boolean).join(" ");
+        const floorLabel = g.floors.map(f=>f.name).join(", ");
+        const measStr = g.segs.length>0 ? g.segs.map(s=>`${s.height}x${s.length}${s.qty>1?`x${s.qty}`:""}`).join("  ") : "";
+        lines.push(`- ${floorLabel?floorLabel+": ":""}${g.area_type} ${matLabel} - ${fmt(g.sqft)}ft²${g.deduct>0?` (−${fmt(g.deduct)}ft² deducted)`:""}`);
+        if(measStr) lines.push(`  ${measStr}`);
+        if(g.paint_sqft>0) lines.push(`  🎨 Intumescent paint: ${fmt(g.paint_sqft)} ft²`);
+        const seen = new Set();
+        g.notes.forEach(n=>{ if(seen.has(n.text)) return; seen.add(n.text); lines.push(`  📝 ${n.text}`); });
       });
     }
 
@@ -658,19 +666,7 @@ export default function FieldReport() {
 
           {/* ⭐ Optional areas as options */}
           {Object.keys(optGroupMapComputed).length>0 && (()=>{
-            // Merge optional groups across floors same as main areas
-            const optMerged = {};
-            Object.values(optGroupMapComputed).forEach(g=>{
-              const matKey = g.materials.map(m=>m.material+(m.thickness_in||"")+(m.r_value||"")).sort().join("+");
-              const key = g.area_type+"||||"+matKey;
-              if(!optMerged[key]) optMerged[key]={...g,floors:[g.floor],sqft:g.sqft};
-              else {
-                if(!optMerged[key].floors.find(f=>f?.id===g.floor?.id)) optMerged[key].floors.push(g.floor);
-                optMerged[key].sqft+=g.sqft;
-                if(g.optional_note) optMerged[key].optional_note=g.optional_note;
-              }
-            });
-            const optGroups = Object.values(optMerged);
+            const optGroups = Object.values(optGroupMapComputed);
             return (
               <div style={{marginBottom:16}}>
                 <div style={{fontSize:9,fontWeight:800,color:"#92400e",textTransform:"uppercase",
@@ -683,18 +679,32 @@ export default function FieldReport() {
                     .sort((a,b)=>floors.findIndex(f=>f.id===a?.id)-floors.findIndex(f=>f.id===b?.id))
                     .map(f=>f?.name?.replace(" Floor","")).filter(Boolean).join(", ");
                   const matLabel = (g.materials.length>1?[g.materials[0]?.thickness_in,"Combo:",g.materials.map(ml=>[ml.material,formatRValue(ml.r_value)].filter(Boolean).join(" ")).join(" + ")].filter(Boolean).join(" "):[g.materials[0]?.thickness_in,g.materials[0]?.material,formatRValue(g.materials[0]?.r_value)].filter(Boolean).join(" "));
+                  const measStr = g.segs.length>0 ? g.segs.map(s=>`${s.height}×${s.length}${s.qty>1?`×${s.qty}`:""}`).join("  ") : "";
+                  const noteTexts = [...new Set(g.notes.map(n=>n.text))];
                   return (
                     <div key={i} style={{padding:"8px 12px",background:i%2===0?"#fffbeb":"white",
                         border:"1px solid #fde68a",borderTop:i===0?"1px solid #fde68a":"none",
                         borderRadius:i===0?"6px 6px 0 0":i===optGroups.length-1?"0 0 6px 6px":"0"}}>
                       <div style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",gap:4}}>
                         <div>
-                          <span style={{fontSize:12,fontWeight:700,color:"#92400e"}}>{floorLabel} — {g.area_type}</span>
+                          <span style={{fontSize:12,fontWeight:700,color:"#92400e"}}>{floorLabel?floorLabel+" — ":""}{g.area_type}</span>
                           <span style={{fontSize:11,color:"#374151",marginLeft:6}}>{matLabel}</span>
-                          {g.optional_note&&<div style={{fontSize:10,color:"#b45309",fontStyle:"italic",marginTop:2}}>📝 {g.optional_note}</div>}
                         </div>
                         <span style={{fontSize:12,fontWeight:700,color:"#92400e"}}>{fmt(g.sqft)} ft²</span>
                       </div>
+                      {measStr && (
+                        <div style={{fontSize:10,color:"#64748b",marginTop:3,paddingLeft:4,letterSpacing:0.2}}>
+                          {measStr}
+                          {g.deduct>0 && <span style={{color:"#ef4444",fontWeight:700,marginLeft:6}}>−{fmt(g.deduct)} ft² deducted</span>}
+                        </div>
+                      )}
+                      {!measStr && g.deduct>0 && <div style={{fontSize:10,color:"#ef4444",fontWeight:700,marginTop:3,paddingLeft:4}}>−{fmt(g.deduct)} ft² deducted</div>}
+                      {noteTexts.map((t,ni)=>(
+                        <div key={ni} style={{fontSize:10,color:"#b45309",fontStyle:"italic",marginTop:3,paddingLeft:4}}>📝 {t}</div>
+                      ))}
+                      {g.paint_sqft>0 && (
+                        <div style={{fontSize:10,color:"#c2410c",marginTop:3,paddingLeft:4,fontWeight:600}}>🎨 Intumescent paint: {fmt(g.paint_sqft)} ft²</div>
+                      )}
                     </div>
                   );
                 })}
