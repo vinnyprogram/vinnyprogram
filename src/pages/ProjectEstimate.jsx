@@ -2421,7 +2421,7 @@ export default function ProjectEstimate() {
       // Copy defaults from the most recent area but start fresh for measurements
       const last=collapsed[0]; // take from first (top) since that's most recent
       const n=last
-        ?{...last,temp_id:Date.now(),sqft:0,measurements:[],mh:"",ml:"",mq:"1",deduct_sqft:"",paint_sqft:"",price_override:"",phase:null,_collapsed:false,options:[],is_optional:false}
+        ?{...last,temp_id:Date.now(),sqft:0,measurements:[],mh:"",ml:"",mq:"1",deduct_sqft:"",paint_sqft:"",price_override:"",phase:null,_collapsed:false,options:[],is_optional:false,note:"",optional_note:""}
         :{temp_id:Date.now(),floor,area_type:"",material:"",thickness_in:"",r_value:"",oc:"",sqft:0,measurements:[],mh:"",ml:"",mq:"1",deduct_sqft:"",paint_sqft:"",price_override:"",phase:null,_collapsed:false,options:[],is_optional:false};
       // Prepend — new area appears at the top of the list
       return {...prev,[floor]:[n,...collapsed]};
