@@ -8,6 +8,7 @@ import { logEvent as sharedLogEvent } from "../utils/debugLog";
 import DebugLogButton from "../components/DebugLogButton";
 import { useAuth } from "../context/AuthContext";
 import { getMyCompany } from "../lib/myCompany";
+import { compareFloors } from "../lib/floorSort";
 
 function hersLog(msg){ sharedLogEvent(msg, "HERS Measurements"); }
 
@@ -265,6 +266,15 @@ function formatRValue(v){ return (v || "").replace(/-/g, ""); }
 function AreaRow({ area, materials, onChange, onDelete, onCommit, areaTypes:baseAreaTypes, thickOpts:dbThickOpts, rVals:dbRVals, floors, activeFloor, onCopy, onMove, onSaveCustomAreaType, onSaveCustomThickOpt, onSaveCustomRVal, onMaterialAdded }) {
   // HERS has no pricing: no catalog price lookups, no custom per-sqft price.
   const matTypesLive = null;
+  // One note per area: text an older version kept in the separate option note is folded in.
+  useEffect(()=>{
+    const on=(area.optional_note||"").trim();
+    if(!on) return;
+    const n=(area.note||"").trim();
+    onChange("note",[...new Set([n,on].filter(Boolean))].join(" — "));
+    onChange("optional_note","");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[area.optional_note]);
   const saveOptionsOnly = () => onCommit?.();
   const effectiveThickOpts = (dbThickOpts&&dbThickOpts.length>0) ? dbThickOpts : THICK_OPTS;
   const effectiveRVals     = (dbRVals&&dbRVals.length>0) ? dbRVals : R_VALS;
@@ -416,16 +426,31 @@ function useCalcResult(field) {
   async function saveCustomMaterial(val, idx=0) {
     if(!val) return;
     updateMatLine(idx, "material", val);
+    return registerMaterial(val);
+  }
+  // Saves a typed-in material to the company's lists (so it is offered next time)
+  // without touching any line of this card - also used by the Options section.
+  async function registerMaterial(val) {
+    if(!val) return;
     try {
       const {data:{user}} = await supabase.auth.getUser();
       if(!user) return;
       const {data:cd} = await getMyCompany(user.id);
       if(!cd) return;
       const {data:existing} = await supabase.from("materials").select("id").eq("company_id",cd.id).eq("name",val).maybeSingle();
+      let newMat = null;
       if(!existing){
-        const {data:newMat} = await supabase.from("materials").insert([{company_id:cd.id,name:val,unit:"board_ft",price_per_unit:0}]).select().single();
-        onMaterialAdded?.(newMat);
-      } else { onMaterialAdded?.(); }
+        const r = await supabase.from("materials").insert([{company_id:cd.id,name:val,unit:"board_ft",price_per_unit:0}]).select().single();
+        newMat = r.data;
+      }
+      // the dropdown list comes from the Settings list (material_types) - add it there too
+      const {data:typeRows} = await supabase.from("material_types").select("id,name,sort_order").eq("company_id",cd.id);
+      if(typeRows && typeRows.length>0 && !typeRows.some(t=>(t.name||"").trim().toLowerCase()===val.toLowerCase())){
+        const nextSort = Math.max(...typeRows.map(t=>Number(t.sort_order)||0))+1;
+        const {error:tErr} = await supabase.from("material_types").insert([{company_id:cd.id,name:val,unit:"sqft",r_per_inch:null,sort_order:nextSort}]);
+        if(tErr) console.error("add to material list:",tErr);
+      }
+      onMaterialAdded?.(newMat||undefined);
     } catch(e){ console.error("saveCustomMaterial error:",e); }
   }
 
@@ -742,9 +767,8 @@ function useCalcResult(field) {
                   <option value="">R-Val</option>{effectiveRVals.map(r=><option key={r}>{r}</option>)}
                   <option value="__other__">✏️ Other</option>
                 </select>
-                <select style={{...XS,flex:1}} value={ml.oc||""} onChange={e=>updateMatLine(idx,"oc",e.target.value)}>
-                  <option value="">Spacing</option>{OC_OPTS.map(o=><option key={o}>{o}</option>)}
-                </select>
+                <OtherSelect style={{...XS,flex:1}} value={ml.oc||""} placeholder="Spacing"
+                  options={OC_OPTS} onChange={v=>updateMatLine(idx,"oc",v)} />
               </div>
               {(ml._custom_thick || (ml.thickness_in && !effectiveThickOpts.includes(ml.thickness_in))) && (
               <input placeholder="Custom thickness e.g. 3in" style={{...XS,width:"100%",marginBottom:2}}
@@ -779,28 +803,31 @@ function useCalcResult(field) {
                 </div>
               </div>
               {/* Option label and crew note */}
-              <input placeholder="Option label (e.g. Spray roofline instead of exterior wall)"
-                value={opt.label||""} onChange={e=>updateOpt("label",e.target.value)}
+              <AutoGrowText placeholder="Option label (e.g. Spray roofline instead of exterior wall)"
+                value={opt.label||""} onChange={v=>updateOpt("label",v)}
                 style={{...XS,width:"100%",fontSize:11,marginBottom:4,fontWeight:600}}/>
-              <input placeholder="📝 Crew note (optional — e.g. use 2lb foam, access from attic)"
-                value={opt.note||""} onChange={e=>updateOpt("note",e.target.value)}
+              <AutoGrowText placeholder="📝 Crew note (optional — e.g. use 2lb foam, access from attic)"
+                value={opt.note||""} onChange={v=>updateOpt("note",v)}
                 style={{...XS,width:"100%",fontSize:11,marginBottom:4,color:"#64748b"}}/>
               {!isOptCombo?(
                 <div style={{display:"flex",gap:4,marginBottom:4}}>
-                  <select style={{...XS,flex:3}} value={opt.material||""} onChange={e=>{
-                    if(e.target.value==="__combo__"){
-                      const opts=[...areaOptions];
-                      opts[oi]={...opts[oi],material:"__combo__",mat_lines:[
-                        {id:1,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""},
-                        {id:2,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""}
-                      ]};
-                      onChange("options",opts);
-                    } else { updateOpt("material",e.target.value); }
-                  }}>
-                    <option value="">Material</option>{(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=><option key={m.id||m.name}>{m.name}</option>)}<option value="__combo__">⚡ Combo</option>
-                  </select>
-                  <select style={{...XS,flex:1}} value={opt.thickness_in||matLines[0].thickness_in||""} onChange={e=>updateOpt("thickness_in",e.target.value)}><option value="">Thick</option>{effectiveThickOpts.map(t=><option key={t}>{t}</option>)}</select>
-                  <select style={{...XS,flex:1}} value={opt.r_value||matLines[0].r_value||""} onChange={e=>updateOpt("r_value",e.target.value)}><option value="">R-Val</option>{effectiveRVals.map(r=><option key={r}>{r}</option>)}</select>
+                  <OtherSelect style={{...XS,flex:3}} value={opt.material||""} placeholder="Material"
+                    options={(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=>m.name)} extra={[{value:"__combo__",label:"⚡ Combo"}]}
+                    onSaveNew={registerMaterial}
+                    onChange={v=>{
+                      if(v==="__combo__"){
+                        const opts=[...areaOptions];
+                        opts[oi]={...opts[oi],material:"__combo__",mat_lines:[
+                          {id:1,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""},
+                          {id:2,material:"",thickness_in:matLines[0].thickness_in||"",r_value:matLines[0].r_value||"",oc:""}
+                        ]};
+                        onChange("options",opts);
+                      } else { updateOpt("material",v); }
+                    }} />
+                  <OtherSelect style={{...XS,flex:1}} value={opt.thickness_in||matLines[0].thickness_in||""} placeholder="Thick"
+                    options={effectiveThickOpts} onSaveNew={onSaveCustomThickOpt} onChange={v=>updateOpt("thickness_in",v)} />
+                  <OtherSelect style={{...XS,flex:1}} value={opt.r_value||matLines[0].r_value||""} placeholder="R-Val"
+                    options={effectiveRVals} onSaveNew={onSaveCustomRVal} onChange={v=>updateOpt("r_value",v)} />
                 </div>
               ):(
                 <div style={{background:"#fff7ed",borderRadius:6,padding:"6px 8px",marginBottom:4}}>
@@ -818,13 +845,17 @@ function useCalcResult(field) {
                   {optLines.map((ol,li)=>(
                     <div key={li} style={{marginBottom:6,paddingBottom:6,borderBottom:li<optLines.length-1?"1px dashed #fde68a":"none"}}>
                       <div style={{display:"flex",gap:4,marginBottom:3,alignItems:"center"}}>
-                        <select style={{...XS,flex:1}} value={ol.material||""} onChange={e=>updateOptLine(li,"material",e.target.value)}><option value="">Material {li+1}</option>{(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=><option key={m.id||m.name}>{m.name}</option>)}</select>
+                        <OtherSelect style={{...XS,flex:1}} value={ol.material||""} placeholder={`Material ${li+1}`}
+                          options={(matTypesLive&&matTypesLive.length>0?matTypesLive:materials).map(m=>m.name)} onSaveNew={registerMaterial} onChange={v=>updateOptLine(li,"material",v)} />
                         {optLines.length>2&&<button onClick={()=>{const lines=optLines.filter((_,j)=>j!==li);const opts=[...areaOptions];opts[oi]={...opts[oi],mat_lines:lines};onChange("options",opts);}} style={{border:"none",background:"none",color:AC.faint,cursor:"pointer",fontSize:13,padding:0}}>✕</button>}
                       </div>
                       <div style={{display:"flex",gap:4}}>
-                        <select style={{...XS,flex:1}} value={ol.thickness_in||""} onChange={e=>updateOptLine(li,"thickness_in",e.target.value)}><option value="">Thick</option>{effectiveThickOpts.map(t=><option key={t}>{t}</option>)}</select>
-                        <select style={{...XS,flex:1}} value={ol.r_value||""} onChange={e=>updateOptLine(li,"r_value",e.target.value)}><option value="">R-Val</option>{effectiveRVals.map(r=><option key={r}>{r}</option>)}</select>
-                        <select style={{...XS,flex:1}} value={ol.oc||""} onChange={e=>updateOptLine(li,"oc",e.target.value)}><option value="">OC</option>{OC_OPTS.map(o=><option key={o}>{o}</option>)}</select>
+                        <OtherSelect style={{...XS,flex:1}} value={ol.thickness_in||""} placeholder="Thick"
+                          options={effectiveThickOpts} onSaveNew={onSaveCustomThickOpt} onChange={v=>updateOptLine(li,"thickness_in",v)} />
+                        <OtherSelect style={{...XS,flex:1}} value={ol.r_value||""} placeholder="R-Val"
+                          options={effectiveRVals} onSaveNew={onSaveCustomRVal} onChange={v=>updateOptLine(li,"r_value",v)} />
+                        <OtherSelect style={{...XS,flex:1}} value={ol.oc||""} placeholder="OC"
+                          options={OC_OPTS} onChange={v=>updateOptLine(li,"oc",v)} />
                       </div>
                     </div>
                   ))}
@@ -842,19 +873,6 @@ function useCalcResult(field) {
           </button>
         )}
       </div>
-
-      {/* Optional note — only shown when area is marked optional */}
-      {area.is_optional && (
-        <div style={{padding:"0 10px 8px"}}>
-          <input
-            value={area.optional_note||""}
-            onChange={e=>onChange("optional_note",e.target.value)}
-            placeholder="📝 Note for this option (e.g. instead of spray roofline, do below)"
-            style={{width:"100%",padding:"5px 8px",borderRadius:6,border:"1px solid #fde68a",
-              background:"#fffbeb",color:"#92400e",fontSize:11,boxSizing:"border-box"}}
-          />
-        </div>
-      )}
 
       {/* measurements */}
       <div style={{ borderTop:`1px solid ${AC.border}`, paddingTop:4, marginTop:2, position:"relative" }}>
@@ -1002,8 +1020,8 @@ function useCalcResult(field) {
             fields (e.g. "access from attic only", "customer wants extra
             care around recessed lights"). */}
         <div style={{marginTop:4}}>
-          <input placeholder="📝 Note for this area (optional) — shows on panel, print & email"
-            value={area.note||""} onChange={e=>onChange("note",e.target.value)}
+          <AutoGrowText placeholder="📝 Note for this area (optional) — shows on panel, print & email"
+            value={area.note||""} onChange={v=>onChange("note",v)}
             style={{...AI,width:"100%",fontSize:11,color:"#92400e",background:"#fffbeb",borderColor:"#fde68a"}} />
         </div>
       </div>
@@ -1321,6 +1339,8 @@ export default function HersFieldMeasurements() {
   const [bedrooms, setBedrooms] = useState("0");
   const [notes, setNotes]       = useState("");
   const [materials, setMaterials] = useState([]);
+  const [matTypes, setMatTypes] = useState([]);   // the Settings material list (same one the Insulation estimate uses)
+  const dropdownMaterials = matTypes.length>0 ? matTypes : materials;
   const [section, setSection]   = useState("overview"); // overview | measurements | windows
 
   // Remembers which section/floor was open so navigating away (Office,
@@ -1478,6 +1498,13 @@ export default function HersFieldMeasurements() {
   },[autoSaveTick]);
   function loadMaterials(){
     supabase.from("materials").select("*").then(({data})=>{ if(data) setMaterials(data); });
+    supabase.auth.getUser().then(async({data:{user}})=>{
+      if(!user) return;
+      const {data:cd}=await getMyCompany(user.id);
+      if(!cd) return;
+      supabase.from("material_types").select("*").eq("company_id",cd.id).order("sort_order")
+        .then(({data})=>{ if(data) setMatTypes(data); });
+    });
   }
   useEffect(()=>{ loadMaterials(); },[]);
 
@@ -1752,6 +1779,128 @@ export default function HersFieldMeasurements() {
     } catch(err){ alert("Import error: "+(err.message||JSON.stringify(err))); }
     importLockRef.current = false;
     setImporting(false);
+  }
+
+  // ── Send the insulation measurements to the office ──
+  // Same text the Insulation estimate's Office button builds: address first,
+  // customer, then the scope (grouped, top floor first, roof line first on each
+  // floor), the customer-choice options and the sub-options. Only insulation
+  // measurements - nothing else from the HERS job. Multi-unit jobs are sent as
+  // one building.
+  async function collectInsulationAreas(){
+    if(!(mode==="estimate" && unitLabels.length>1)) return areas;
+    const rows = await Promise.all(unitLabels.map(ul=> ul===unitLabel
+      ? Promise.resolve({data:null, mem:true})
+      : supabase.from("hers_field_measurements").select("areas").eq("hers_estimate_id",estimateId).eq("unit_label",ul).maybeSingle()));
+    const combined = {};
+    rows.forEach(({data:fm, mem})=>{
+      let byFloor = {};
+      if(mem){ byFloor = areas; }
+      else {
+        const saved = Array.isArray(fm?.areas) ? fm.areas : (typeof fm?.areas==="string" ? JSON.parse(fm.areas||"[]") : []);
+        if(saved.length && saved[0]?.floor_name){ saved.forEach(f=>{ byFloor[f.floor_name] = (f.areas||[]); }); }
+        else { byFloor["Other"] = saved; }
+      }
+      Object.entries(byFloor).forEach(([fn,fa])=>{ (combined[fn]=combined[fn]||[]).push(...(fa||[])); });
+    });
+    return combined;
+  }
+
+  async function sendToOffice(how){
+    try{
+      const src = await collectInsulationAreas();
+      const done = Object.entries(src).flatMap(([floor,list])=>(list||[]).filter(a=>a&&a.area_type&&Number(a.sqft)>0).map(a=>({...a,floor})));
+      if(!done.length){ alert("No completed insulation areas to send yet."); return; }
+      const prio = t=>{ t=(t||"").toLowerCase(); return t.includes("roof")?0:t.includes("exterior")?1:t.includes("concrete")?2:t.includes("demising")?3:t.includes("interior")?4:t.includes("garage")?5:t.includes("basement")?6:7; };
+      const topFloor = g=>[...g.floors].sort(compareFloors)[0]||"";
+      const cmp = (a,b)=>compareFloors(topFloor(a),topFloor(b)) || ((a.floors.length>1?1:0)-(b.floors.length>1?1:0)) || (prio(a.area_type)-prio(b.area_type));
+      const num = n=>Number(n||0).toLocaleString("en-US",{maximumFractionDigits:2});
+      const hasFoam = mls=>mls.some(ml=>{ const m=(ml.material||"").toLowerCase(); return m.includes("closed")||m.includes("open cell")||m.includes("open-cell"); });
+      const specOf = mls=>{
+        const specs = mls.map(ml=>[ml.material,formatRValue(ml.r_value)].filter(Boolean).join(" ")).filter(Boolean);
+        const thick = mls[0]?.thickness_in||"";
+        return mls.length>1 ? [thick,"Combo:",specs.join(" + ")].filter(Boolean).join(" ") : [thick,specs[0]].filter(Boolean).join(" ");
+      };
+      function group(list){
+        const gm = {};
+        list.forEach(a=>{
+          const mls = insLines(a);
+          const key = (a.area_type||"")+"||||"+mls.map(l=>`${l.material}|${l.thickness_in}|${l.r_value}`).join("~");
+          if(!gm[key]) gm[key] = { area_type:a.area_type, mls, floors:[], sqft:0, deduct:0, paint:0, segs:[], notes:[] };
+          const g = gm[key];
+          if(!g.floors.includes(a.floor)) g.floors.push(a.floor);
+          g.sqft += Number(a.sqft)||0;
+          g.deduct += Number(a.deduct_sqft)||0;
+          if(hasFoam(mls)) g.paint += Number(a.paint_sqft)||0;
+          g.segs.push(...(a.measurements||[]));
+          const t = [...new Set([(a.note||"").trim(),(a.optional_note||"").trim()].filter(Boolean))].join(" — ");
+          if(t && !g.notes.includes(t)) g.notes.push(t);
+        });
+        return Object.values(gm).sort(cmp);
+      }
+      function areaLines(g, prefix){
+        const floorLabel = [...g.floors].sort(compareFloors).join(", ");
+        const meas = g.segs.map(m=>`${m.h}x${m.l}${(m.q||1)>1?`x${m.q}`:""}`).join("  ");
+        const out = [`${prefix}${floorLabel?floorLabel+": ":""}${g.area_type} ${specOf(g.mls)} - ${num(g.sqft)}ft²${g.deduct>0?` (−${num(g.deduct)}ft² deducted)`:""}`];
+        if(meas) out.push(`  ${meas}`);
+        if(g.paint>0) out.push(`  🎨 Intumescent paint: ${num(g.paint)} ft²`);
+        g.notes.forEach(t=>out.push(`  📝 ${t}`));
+        return out;
+      }
+      const lines = [];
+      const pushBlank = ()=>{ if(lines.length && lines[lines.length-1]!=="") lines.push(""); };
+      lines.push(`${invoice?.address||""}`);
+      lines.push("");
+      lines.push("CUSTOMER");
+      lines.push(`${customer?.name||""}`);
+      if(customer?.phone) lines.push(`${customer.phone}`);
+      if(customer?.company_name) lines.push(`${customer.company_name}`);
+      if(customer?.email) lines.push(`${customer.email}`);
+      lines.push("");
+      lines.push("SCOPE OF WORK");
+      group(done.filter(a=>!a.is_optional)).forEach(g=>{ lines.push(...areaLines(g,"")); lines.push(""); });
+      const opts = group(done.filter(a=>a.is_optional));
+      if(opts.length){
+        pushBlank();
+        lines.push("OPTIONS (CUSTOMER CHOICE)");
+        opts.forEach(g=>lines.push(...areaLines(g,"- ")));
+      }
+      // sub-options ("+ Add Option" alternatives on an area)
+      const subMap = {};
+      done.forEach(a=>{
+        let list = a.options;
+        try{ list = Array.isArray(list)?list:(typeof list==="string"?JSON.parse(list||"[]"):[]); }catch(e){ list=[]; }
+        (list||[]).filter(o=>o && (o.material||o.label)).forEach(o=>{
+          const mls = (o.mat_lines||[]).length>0 ? o.mat_lines : [{material:o.material||"",thickness_in:o.thickness_in||a.thickness_in||"",r_value:o.r_value||a.r_value||""}];
+          const key = (o.label||"")+"||||"+a.area_type+"||||"+mls.map(l=>`${l.material}|${l.thickness_in}|${l.r_value}`).join("~")+"||||"+(o.note||"");
+          if(!subMap[key]) subMap[key] = { label:o.label, area_type:a.area_type, mls, note:o.note, sqft:0, floors:[] };
+          subMap[key].sqft += Number(a.sqft)||0;
+          if(!subMap[key].floors.includes(a.floor)) subMap[key].floors.push(a.floor);
+        });
+      });
+      const subs = Object.values(subMap).sort(cmp);
+      if(subs.length){
+        pushBlank();
+        lines.push("SUB-OPTIONS (PRICE SEPARATELY)");
+        subs.forEach(o=>{
+          const totalR = o.mls.reduce((sum,l)=>sum+(parseInt((l.r_value||"").replace(/\D/g,""))||0),0);
+          lines.push(`- *${(o.label||"").toUpperCase()}* — ${[...o.floors].sort(compareFloors).join(", ")?[...o.floors].sort(compareFloors).join(", ")+" — ":""}${o.area_type}`);
+          lines.push(`  ${specOf(o.mls)}${totalR>0?` (Total R${totalR})`:""} - ${num(o.sqft)}ft²`);
+          if(o.note) lines.push(`  📝 ${o.note}`);
+        });
+      }
+      const text = lines.join("\n");
+      if(how==="notes"){
+        if(navigator.share){ try{ await navigator.share({ text }); }catch(e){ /* closed the share sheet */ } return; }
+        try{ await navigator.clipboard.writeText(text); alert("Copied. Paste it into your notes."); }
+        catch(e){ alert("Could not copy automatically. Use Send to Office instead."); }
+        return;
+      }
+      const subject = encodeURIComponent(`Field Estimate - ${invoice?.address||customer?.name||"HERS job"}`);
+      window.location.href = `mailto:?subject=${subject}&body=${encodeURIComponent(text)}`;
+    }catch(err){
+      alert("Could not prepare the message: "+(err.message||JSON.stringify(err)));
+    }
   }
 
   // ── Push to insulation ──
@@ -2259,6 +2408,19 @@ export default function HersFieldMeasurements() {
             <span style={{fontSize:12,fontWeight:700,color:C.green}}>{fmt(totalSqft,0)} ft² total</span>
           </div>
 
+          {/* Send only the insulation measurements to the office - same text as the Insulation estimate's Office button */}
+          <div style={{display:"flex",gap:6,marginBottom:10}}>
+            <button onClick={()=>sendToOffice("email")}
+              style={{...Btn,flex:1,color:"#1d4ed8",borderColor:"#1d4ed8",fontSize:12,fontWeight:700}}>
+              📤 Send to Office
+            </button>
+            <button onClick={()=>sendToOffice("notes")}
+              title="Share the same text to Notes / Messages"
+              style={{...Btn,color:"#475569",fontSize:12}}>
+              📝
+            </button>
+          </div>
+
           {/* Floor tabs — exact same as insulation estimate */}
           <div style={{display:"flex",flexWrap:"wrap",gap:4,marginBottom:8}}>
             {floors.map(floor=>{
@@ -2320,7 +2482,7 @@ export default function HersFieldMeasurements() {
               {currentAreas.filter(a=>!(a.area_type&&a.sqft>0)).map((area)=>{
                 const realIdx = currentAreas.indexOf(area);
                 return (
-                  <AreaRow key={area.id} area={area} materials={materials}
+                  <AreaRow key={area.id} area={area} materials={dropdownMaterials}
                     areaTypes={effectiveAreaTypes} thickOpts={effectiveThickOpts} rVals={effectiveRVals}
                     floors={floors} activeFloor={activeFloor}
                     onChange={(f,v)=>updateArea(activeFloor,realIdx,f,v)}
@@ -2342,7 +2504,7 @@ export default function HersFieldMeasurements() {
               {currentAreas.filter(a=>a.area_type&&a.sqft>0).map((area)=>{
                 const realIdx = currentAreas.indexOf(area);
                 return (
-                  <AreaRow key={area.id} area={area} materials={materials}
+                  <AreaRow key={area.id} area={area} materials={dropdownMaterials}
                     areaTypes={effectiveAreaTypes} thickOpts={effectiveThickOpts} rVals={effectiveRVals}
                     floors={floors} activeFloor={activeFloor}
                     onChange={(f,v)=>updateArea(activeFloor,realIdx,f,v)}
@@ -2454,5 +2616,57 @@ export default function HersFieldMeasurements() {
         document.body
       )}
     </div>
+  );
+}
+
+// A text box that grows to a new line when the text reaches the edge, so a long
+// note can always be read and edited to the last word (also on the phone).
+// Enter just closes the keyboard - notes stay one paragraph.
+function AutoGrowText({ value, onChange, placeholder, style }) {
+  const ref = useRef(null);
+  const fit = () => { const el = ref.current; if(!el) return; el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; };
+  useEffect(fit, [value]);
+  useEffect(()=>{ window.addEventListener("resize", fit); return ()=>window.removeEventListener("resize", fit); },[]);
+  return (
+    <textarea ref={ref} rows={1} value={value} placeholder={placeholder}
+      onChange={e=>onChange(e.target.value)}
+      onFocus={fit}
+      onKeyDown={e=>{ if(e.key==="Enter"){ e.preventDefault(); e.target.blur(); } }}
+      style={{ ...style, height:"auto", minHeight:30, resize:"none", overflow:"hidden", lineHeight:1.35,
+               padding:"6px 8px", boxSizing:"border-box", fontFamily:"inherit", display:"block" }} />
+  );
+}
+
+// A dropdown that always ends with "✏️ Other": choosing it turns the field into a
+// text box; whatever is typed is used (and remembered through onSaveNew).
+function OtherSelect({ value: rawValue, options: rawOptions, placeholder, onChange, onSaveNew, style, extra }) {
+  const [typing,setTyping] = useState(false);
+  const [draft,setDraft]   = useState("");
+  const value   = rawValue==null ? "" : String(rawValue);
+  const options = (Array.isArray(rawOptions)?rawOptions:[]).map(o=>String(o));
+  const inList = !value || value.startsWith("__") || options.includes(value);
+  function commit(){
+    const v = draft.trim();
+    setTyping(false); setDraft("");
+    if(v){ onChange(v); onSaveNew?.(v); }
+  }
+  if(typing){
+    return (
+      <input autoFocus placeholder="Type, press Enter" value={draft}
+        onChange={e=>setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={e=>{ if(e.key==="Enter"){ e.preventDefault(); commit(); } if(e.key==="Escape"){ setTyping(false); setDraft(""); } }}
+        style={{...style, border:"2px solid #059669", borderRadius:6, padding:"0 6px"}} />
+    );
+  }
+  return (
+    <select style={style} value={inList?(value||""):"__typed__"}
+      onChange={e=>{ if(e.target.value==="__other__"){ setTyping(true); } else if(e.target.value!=="__typed__"){ onChange(e.target.value); } }}>
+      <option value="">{placeholder}</option>
+      {options.map(o=><option key={o} value={o}>{o}</option>)}
+      {!inList && <option value="__typed__">{value}</option>}
+      {(extra||[]).map(x=><option key={x.value} value={x.value}>{x.label}</option>)}
+      <option value="__other__">✏️ Other</option>
+    </select>
   );
 }
