@@ -1297,11 +1297,15 @@ function useCalcResult(field) {
             needs to know that doesn't fit into the material/measurement
             fields (e.g. "access from attic only", "customer wants extra
             care around recessed lights"). */}
+        {/* An optional area already has its own note box (above), so the second
+            general note is hidden there unless it holds different text. */}
+        {!(area.is_optional && (!(area.note||"").trim() || (area.note||"").trim()===(area.optional_note||"").trim())) && (
         <div style={{marginTop:4}}>
           <input placeholder="📝 Note for this area (optional) — shows on panel, print & email"
             value={area.note||""} onChange={e=>onChange("note",e.target.value)}
             style={{...I,width:"100%",fontSize:11,color:"#92400e",background:"#fffbeb",borderColor:"#fde68a"}} />
         </div>
+        )}
       </div>
     </div>
   );
@@ -1449,7 +1453,7 @@ function EstimatePanel({ floors, areas, materialMap, variantMap, crewNotes, proj
                   const foam = mls.some(ml=>{ const m=(ml.material||"").toLowerCase(); return m.includes("closed")||m.includes("open cell")||m.includes("open-cell"); });
                   return foam && Number(a.paint_sqft)>0 ? <div style={{fontSize:10,color:"#c2410c"}}>🎨 Paint {fmt(a.paint_sqft)} ft²</div> : null;
                 })()}
-                {a.note&&a.note.trim()&&<div style={{fontSize:10,color:"#92400e",fontStyle:"italic",marginTop:1}}>📝 {a.note.trim()}</div>}
+                {a.note&&a.note.trim()&&a.note.trim()!==(a.optional_note||"").trim()&&<div style={{fontSize:10,color:"#92400e",fontStyle:"italic",marginTop:1}}>📝 {a.note.trim()}</div>}
                 {a.optional_note&&<div style={{fontSize:10,color:"#92400e",fontStyle:"italic",marginTop:1}}>📝 {a.optional_note}</div>}
                   </div>
                 </div>
