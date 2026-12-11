@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { makeScopeCompare } from "../lib/floorSort";
+import { optionalLayerInfo } from "../lib/optionalLayers";
 
 // Display-only formatting: "R-30" -> "R30" (matches the same change made in
 // the estimate panel) - only affects how it's shown here, not stored data.
@@ -190,7 +191,8 @@ export default function FieldReport() {
    // same as the printed report. Mixing them in was the bug: sqft totals were
    // silently combining regular scope with customer-choice options.
     lines.push("SCOPE OF WORK");
-    const sortedAreas = [...areas].filter(a=>!a.is_optional).sort((a,b)=>a.order_index-b.order_index);
+    const optLayerIds = optionalLayerInfo(areas).layerIds;
+    const sortedAreas = [...areas].filter(a=>!a.is_optional && !optLayerIds.has(a.id)).sort((a,b)=>a.order_index-b.order_index);
     const primaryAreas = sortedAreas.filter(a=>a.order_index%10===0);
     const physicalAreas = primaryAreas.map(p=>{
       const combos = sortedAreas.filter(s=>s.floor_id===p.floor_id && s.order_index>p.order_index && s.order_index<p.order_index+10);
@@ -513,13 +515,14 @@ export default function FieldReport() {
               // group by floor + area_type + sqft
               // same floor+type+sqft = same area (combo = multiple rows with same sqft)
               const groupMap = {};
+              const optLayerIds = optionalLayerInfo(areas).layerIds;
               areas.forEach(a=>{
                 const fl = floors.find(f=>f.id===a.floor_id);
                 const floorIdx = floors.findIndex(f=>f.id===a.floor_id);
                 // key = floor + area_type + sqft (combos share same sqft)
                 const key = (a.floor_id||"")+"||||"+(a.area_type||"")+"||||"+(a.sqft||0);
                 // Skip optional areas - handled separately
-                if(a.is_optional) return;
+                if(a.is_optional || optLayerIds.has(a.id)) return;
                 if(!groupMap[key]) groupMap[key]={
                   area_type: a.area_type,
                   floor: fl,

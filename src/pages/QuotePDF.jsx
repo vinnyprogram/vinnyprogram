@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { getMyCompany } from "../lib/myCompany";
+import { optionalLayerInfo } from "../lib/optionalLayers";
 
 // ── Company defaults (will come from settings later) ──────────────────────────
 const COMPANY = {
@@ -158,7 +159,8 @@ export default function QuotePDF() {
   function groupedScope() {
     // First build per-area groups (combining combo rows by floor+area_type+sqft)
     const areaMap = {};
-    areas.filter(a=>a.area_type&&a.sqft>0&&!a.is_optional).forEach(a=>{
+    const { layerIds } = optionalLayerInfo(areas);
+    areas.filter(a=>a.area_type&&a.sqft>0&&!a.is_optional&&!layerIds.has(a.id)).forEach(a=>{
       const fl = floors.find(f=>f.id===a.floor_id);
       const flName = fl?.name||"";
       const areaKey = `${a.floor_id}|${a.area_type}|${a.sqft}`;
@@ -191,6 +193,7 @@ export default function QuotePDF() {
   // group optional areas the same way
   function groupedOptions() {
     const typeMap = {};
+    const { layersByPrimary } = optionalLayerInfo(areas);
     areas.filter(a=>a.area_type&&a.sqft>0&&a.is_optional&&((a.order_index%10===0)||(a.order_index===0))).forEach(a=>{
       const fl = floors.find(f=>f.id===a.floor_id);
       const flName = fl?.name||"";
@@ -203,7 +206,7 @@ export default function QuotePDF() {
       typeMap[key].areas.push(a);
       if(!typeMap[key].floorNames.includes(flName)) typeMap[key].floorNames.push(flName);
       typeMap[key].totalSqft += a.sqft||0;
-      typeMap[key].totalCost += a.line_total||0;
+      typeMap[key].totalCost += (a.line_total||0) + (layersByPrimary[a.id]||[]).reduce((s,r)=>s+Number(r.line_total||0),0);
       if(a.optional_note) typeMap[key].optional_note = a.optional_note;
     });
     return Object.values(typeMap);

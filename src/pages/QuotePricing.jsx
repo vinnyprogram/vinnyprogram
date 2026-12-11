@@ -4,6 +4,7 @@ import { supabase } from "../lib/supabase";
 import { logEvent as sharedLogEvent } from "../utils/debugLog";
 import DebugLogButton from "../components/DebugLogButton";
 import { getMyCompany } from "../lib/myCompany";
+import { optionalLayerInfo } from "../lib/optionalLayers";
 
 function quoteLog(msg){ sharedLogEvent(msg, "Quote Pricing"); }
 
@@ -309,6 +310,7 @@ export default function QuotePricing() {
     // Build options - group by area_type+material+r_value+thickness, dedup by floor+area_type+sqft
     const optAreaMap={};
     const seenOptKeys = new Set();
+    const { layerIds: optLayerIds, layersByPrimary } = optionalLayerInfo(areas);
     (areas||[]).filter(a=>a.is_optional&&a.area_type&&a.sqft>0).forEach(a=>{
       const dupKey = `${a.floor_id}|${a.area_type}|${a.sqft}|${a.material}`;
       const key=`${a.area_type}-${a.material}-${a.r_value||""}-${a.thickness_in||""}`;
@@ -319,7 +321,7 @@ export default function QuotePricing() {
         if(!optAreaMap[key]._floorNames.includes(fn)) optAreaMap[key]._floorNames.push(fn);
         optAreaMap[key].sqft+=a.sqft||0;
       }
-      if(!seenOptKeys.has(dupKey)) optAreaMap[key]._matCost+=Number(a.line_total||0);
+      if(!seenOptKeys.has(dupKey)) optAreaMap[key]._matCost+=Number(a.line_total||0)+(layersByPrimary[a.id]||[]).reduce((s,r)=>s+Number(r.line_total||0),0);
       seenOptKeys.add(dupKey);
     });
     setAreasData(areas||[]);
@@ -331,7 +333,7 @@ export default function QuotePricing() {
     setAreaOptions(Object.values(optAreaMap).map(a=>({...a,_matCost:Math.round(a._matCost*100)/100})));
     // Group by floor+area_type+sqft to handle both combos and any DB duplicates
     const seenAreaKeys = new Set();
-    (areas||[]).filter(a=>a.area_type&&a.sqft>0&&!a.is_optional).forEach(a=>{
+    (areas||[]).filter(a=>a.area_type&&a.sqft>0&&!a.is_optional&&!optLayerIds.has(a.id)).forEach(a=>{
       // Use floor+area_type+sqft+material as unique key to detect true duplicates
       const areaKey = `${a.floor_id}|${a.area_type}|${a.sqft}|${a.material}`;
       if(seenAreaKeys.has(areaKey)) return; // skip duplicate
